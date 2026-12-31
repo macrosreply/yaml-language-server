@@ -12,6 +12,9 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
+          "description": {
+            "type": "string"
+          },
           "inputParams": {
             "$ref": "#/definitions/inputParams"
           },
@@ -70,6 +73,12 @@
               "$ref": "#/definitions/sqlStep"
             }
           },
+          "post": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/queryPostStep"
+            }
+          },
           "baseCommand": {
             "type": "string"
           },
@@ -112,6 +121,9 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
+          "description": {
+            "type": "string"
+          },
           "inputParams": {
             "$ref": "#/definitions/inputParams"
           },
@@ -200,13 +212,14 @@
       }
     }
   },
-  "additionalProperties": {
-    "type": "object",
-    "description": "Allows anchors",
-    "propertyNames": {
-      "pattern": "^\\..+$"
+  "patternProperties": {
+    "^\\..+$": {
+      "type": "object",
+      "description": "Reusable mapping for YAML anchors",
+      "additionalProperties": true
     }
   },
+  "additionalProperties": false,
   "definitions": {
     "authorize": {
       "type": "object",
@@ -248,7 +261,18 @@
           "type": "string"
         },
         "type": {
-          "enum": ["int", "decimal", "number", "string", "bool", "dateTime", "datetime", "array", "object", "uuid"]
+          "enum": [
+            "int",
+            "decimal",
+            "number",
+            "string",
+            "bool",
+            "dateTime",
+            "datetime",
+            "array",
+            "object",
+            "uuid"
+          ]
         },
         "items": {
           "$ref": "#/definitions/inputParam"
@@ -259,6 +283,12 @@
         "rules": {
           "type": "array",
           "items": {
+            "properties": {
+              "message": {
+                "type": "string",
+                "description": "Optional HTTP 400 error message to use when this validation rule fails. It is treated as a language key (no `|intl` suffix needed) and formatted with the rule values such as `field`, `min`, `max`; if the key is not defined in the app locale files, the text is returned as written."
+              }
+            },
             "anyOf": [
               {
                 "type": "object",
@@ -271,7 +301,39 @@
               {
                 "type": "object",
                 "properties": {
+                  "allowEmpty": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
                   "nullable": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "caseInsensitive": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "dateOnly": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "useLocalTimeZone": {
                     "type": "boolean"
                   }
                 }
@@ -292,6 +354,22 @@
                 "properties": {
                   "enumFromConstant": {
                     "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "min": {
+                    "type": "number"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "max": {
+                    "type": "number"
                   }
                 }
               }
@@ -389,7 +467,17 @@
           "type": "boolean"
         },
         "save": {
-          "enum": ["last-insert-id", "output-params", "scalar", "first-row", "first-row-as-object", "all-rows", "column-values"]
+          "description": "Step result format. Use raw only on Elasticsearch command steps to save the complete JSON response.",
+          "enum": [
+            "last-insert-id",
+            "output-params",
+            "scalar",
+            "first-row",
+            "first-row-as-object",
+            "all-rows",
+            "column-values",
+            "raw"
+          ]
         },
         "extra": {
           "type": "object",
@@ -613,6 +701,9 @@
     "taskOrQuery": {
       "type": "object",
       "properties": {
+        "key": {
+          "type": "string"
+        },
         "task": {
           "type": "string"
         },
@@ -623,6 +714,19 @@
           "$ref": "#/definitions/any"
         }
       },
+      "additionalProperties": false
+    },
+    "queryPostStep": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "required": ["key", "task"],
       "additionalProperties": false
     },
     "sqlOnCallback": {
@@ -661,6 +765,13 @@
         "message": {
           "type": "string"
         },
+        "messageValues": {
+          "type": "object",
+          "description": "Values used to format an `|intl` message key. Supports the same `${...}` placeholders and expressions as `body`.",
+          "additionalProperties": {
+            "$ref": "#/definitions/any"
+          }
+        },
         "statusCode": {
           "type": "integer"
         }
@@ -678,6 +789,13 @@
         },
         "message": {
           "type": "string"
+        },
+        "messageValues": {
+          "type": "object",
+          "description": "Values used to format an `|intl` message key. Supports the same `${...}` placeholders and expressions as `body`.",
+          "additionalProperties": {
+            "$ref": "#/definitions/any"
+          }
         },
         "statusCode": {
           "type": "integer"

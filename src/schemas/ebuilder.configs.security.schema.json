@@ -23,6 +23,9 @@
         "group": {
           "type": "string"
         },
+        "disabled": {
+          "type": "boolean"
+        },
         "mode": {
           "type": "string",
           "enum": ["Superuser", "None", "Integrated", "Single", "Identity", "OpenId", "ApiKey", "SAML", "OfficeAddIn"]
@@ -63,11 +66,29 @@
         "permissions": {
           "$ref": "#/definitions/taskOrQueryConfig"
         },
+        "on": {
+          "$ref": "#/definitions/securityPolicyEvents"
+        },
+        "useDefaultAuthorizationHeader": {
+          "type": "boolean"
+        },
         "roleMetaData": {
           "type": "array",
           "items": {
             "$ref": "#/definitions/taskOrQueryConfig"
           }
+        }
+      }
+    },
+    "securityPolicyEvents": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "login": {
+          "$ref": "#/definitions/taskOrMutationConfig"
+        },
+        "request": {
+          "$ref": "#/definitions/taskOrMutationConfig"
         }
       }
     },
@@ -193,6 +214,14 @@
             "type": "string"
           }
         },
+        "tenants": {
+          "type": "array",
+          "description": "Optional list of Microsoft Entra tenant IDs allowed to authenticate. If omitted or empty, any valid tenant is accepted.",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
         "forMSGraphAccess": {
           "type": "boolean"
         }
@@ -210,7 +239,7 @@
         },
         "passwordHashAlgorithm": {
           "type": "string",
-          "enum": ["None", "Blowfish", "IterationsSaltHashPBKDF2"]
+          "enum": ["None", "Blowfish", "IterationsSaltHashPBKDF2", "Argon2id"]
         }
       }
     },
@@ -321,6 +350,25 @@
         },
         "tokenReplay": {
           "type": "boolean"
+        },
+        "trustedAppIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of allowed caller application client IDs (validates azp or appid claim)"
+        },
+        "requiredAppRoles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of required app roles - token must contain at least one"
+        },
+        "appRolesClaim": {
+          "type": "string",
+          "default": "roles",
+          "description": "Name of the claim containing app roles. If not set, falls back to claimsMap.roles value or defaults to 'roles'."
         }
       }
     },
