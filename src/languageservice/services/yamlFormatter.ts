@@ -111,6 +111,20 @@ export class YAMLFormatter {
     }
   }
 
+  /**
+   * The project's Prettier config may select a parser or plugins for YAML files (for example
+   * `@macros-reply/prettier-plugin-ebuilder-yaml`). The formatter picks its own parser for YAML and
+   * for embedded JavaScript, so those settings must not override it.
+   */
+  private withoutParserOptions(config: Options | null): Options | null {
+    if (!config) {
+      return null;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { parser, plugins, ...rest } = config;
+    return rest;
+  }
+
   private isSqlConfigFile(uri: string): boolean {
     // Keep in sync with the SQL schema selection in notificationHandlers.ts:
     // configs/sql.yml, configs/sql.<name>.yml and their .yaml variants.
@@ -130,7 +144,9 @@ export class YAMLFormatter {
 
       // Resolve prettier config only for real file URIs.
       // Synthetic/test URIs should rely on explicit formatter options/defaults.
-      const resolvedConfig = document.uri.startsWith('file://') ? await resolveConfig(URI.parse(document.uri).fsPath) : null;
+      const resolvedConfig = document.uri.startsWith('file://')
+        ? this.withoutParserOptions(await resolveConfig(URI.parse(document.uri).fsPath))
+        : null;
 
       const quoteStyle = getQuoteStyle(options);
       const prettierOptions: Options = {

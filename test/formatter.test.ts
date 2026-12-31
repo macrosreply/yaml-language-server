@@ -76,6 +76,35 @@ describe('Formatter Tests', () => {
         return TextDocument.applyEdits(setupTextDocument(content), edits);
       }
 
+      it('Ignores parser and plugins selected for YAML files by the Prettier config', async () => {
+        const configDir = mkdtempSync(path.join(tmpdir(), 'yaml-formatter-parser-'));
+        try {
+          writeFileSync(
+            path.join(configDir, '.prettierrc.json'),
+            JSON.stringify({
+              singleQuote: true,
+              plugins: ['@macros-reply/prettier-plugin-ebuilder-yaml'],
+              overrides: [{ files: ['*.yml'], options: { parser: 'ebuilder-yaml' } }],
+            })
+          );
+          const content = `text: |
+  \${{ $rootVars.showingRaw ? 'show_markdown' : 'show_raw' }}
+title: \${{ format(  a,'x' ) }}
+`;
+          const edits = await parseSetup(content, { tabSize: 2 }, URI.file(path.join(configDir, 'test.yml')).toString());
+
+          assert.equal(
+            applyEdits(content, edits),
+            `text: |
+  \${{ $rootVars.showingRaw ? 'show_markdown' : 'show_raw' }}
+title: \${{ format(a, 'x') }}
+`
+          );
+        } finally {
+          rmSync(configDir, { recursive: true, force: true });
+        }
+      });
+
       it('Formatting works without custom tags', async () => {
         const content = 'cwd: test';
         const edits = await parseSetup(content);
