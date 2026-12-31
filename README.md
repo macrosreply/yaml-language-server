@@ -71,6 +71,8 @@ The server supports the following settings supplied by LSP clients:
 - `editor.tabSize`: Fallback indentation size when no YAML-specific tab size is provided. Defaults to `2`.
 - `[yaml].editor.formatOnType`: Client/editor setting that controls whether on-type formatting requests are sent for YAML files. When enabled by the client, `yaml-language-server` can format YAML as the user types, such as adjusting indentation after a newline.
 
+The eBuilder formatter converts a value consisting solely of a quoted inline `${{ ... }}` expression to a `|` block with the entire expression on one indented line, regardless of `yaml.format.quoteStyle`. Expressions in flow collections (such as `[ ... ]`) cannot use block scalars and stay inline.
+
 ## Associating schemas
 
 The language server uses [JSON Schema](https://json-schema.org/) to understand the shape of YAML files. Schema definitions can be written in JSON (`.json`) or YAML (`.yaml` or `.yml`) format.
