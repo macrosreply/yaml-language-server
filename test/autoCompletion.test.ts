@@ -11,6 +11,7 @@ import {
   SCHEMA_ID,
   setupLanguageService,
   setupSchemaIDTextDocument,
+  setupTextDocument,
   toFsPath,
   withoutRegionCompletions,
 } from './utils/testHelper.js';
@@ -20,6 +21,7 @@ import { createExpectedCompletion } from './utils/verifyError.js';
 import { ServiceSetup } from './utils/serviceSetup.js';
 import type { CompletionList, MarkupContent } from 'vscode-languageserver-types';
 import { CompletionItemKind, InsertTextFormat, MarkupKind, Position, Range, TextEdit } from 'vscode-languageserver-types';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { expect } from 'chai';
 import type { SettingsState } from '../src/yamlSettings.js';
 import { TextDocumentTestManager } from '../src/yamlSettings.js';
@@ -83,6 +85,58 @@ describe('Auto Completion Tests', () => {
   afterEach(() => {
     schemaProvider.deleteSchema(SCHEMA_ID);
     languageService.configure(languageSettingsSetup.languageSettings);
+  });
+
+  describe('eBuilder component property completion', () => {
+    const componentUri = 'file:///workspace/components/example.yml';
+
+    beforeEach(() => {
+      languageService.configure(
+        new ServiceSetup()
+          .withCompletion()
+          .withValidate()
+          .withSchemaFileMatch({
+            uri: 'https://ebuilder.macrosreply.info/schemas/ebuilder.component.schema.json',
+            fileMatch: ['**/components/*.yml'],
+          }).languageSettings
+      );
+    });
+
+    function nestedComponent(parent: string, name: string, existingProp: string): { document: TextDocument; position: Position } {
+      const { content, position } = caretPosition(
+        `children:\n  - name: ${parent}\n    children:\n      - name: ${name}\n        props:\n          ${existingProp}\n          |t|`
+      );
+      const document = setupTextDocument(content, componentUri);
+      return { document, position: document.positionAt(position) };
+    }
+
+    for (const [parent, existingProp] of [
+      ['eb-card', 'size: medium'],
+      ['div', 'disable: ${{ $isDisabled }}'],
+    ]) {
+      it(`suggests the nested button's properties inside ${parent} despite an unmatched prop`, async () => {
+        const { document, position } = nestedComponent(parent, 'eb-button', existingProp);
+        const { items } = await languageService.doComplete(document, position, false);
+        const labels = items.map(({ label }) => label);
+        expect(labels).to.include.members(['text', 'dropdown']);
+        expect(labels).not.to.include('hoverable');
+        expect(labels).not.to.include(existingProp.split(':')[0]);
+      });
+    }
+
+    it('does not suggest built-in button properties for custom components', async () => {
+      const { document, position } = nestedComponent('div', 'custom-button', 'size: medium');
+      const { items } = await languageService.doComplete(document, position, false);
+      expect(items.map(({ label }) => label)).not.to.include('dropdown');
+    });
+
+    it('does not add schema diagnostics for an existing eBuilder expression', async () => {
+      const document = setupTextDocument(
+        'children:\n  - name: div\n    children:\n      - name: eb-button\n        props:\n          disable: ${{ $isDisabled }}',
+        componentUri
+      );
+      expect(await languageService.doValidation(document, false)).to.be.empty;
+    });
   });
 
   describe('YAML Completion Tests', function () {
