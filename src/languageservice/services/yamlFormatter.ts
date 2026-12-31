@@ -96,8 +96,9 @@ export class YAMLFormatter {
   }
 
   private isSqlConfigFile(uri: string): boolean {
-    // Check if the file path matches configs/sql.*.yml pattern
-    return /\/configs\/sql\.[^/]*\.yml$/.test(uri);
+    // Keep in sync with the SQL schema selection in notificationHandlers.ts:
+    // configs/sql.yml, configs/sql.<name>.yml and their .yaml variants.
+    return /\/configs\/sql(\.[^/]+)*\.ya?ml$/i.test(uri);
   }
 
   public async format(

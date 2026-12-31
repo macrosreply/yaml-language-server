@@ -27,7 +27,7 @@ Check capability advertisement in `src/yamlServerInit.ts` against `languageHandl
 
 ### Formatting
 
-Trace `src/languageservice/services/yamlFormatter.ts` in order: Prettier YAML, inline JavaScript, then block JavaScript. Check configuration precedence, disabled formatting, quote/indent settings and the exact URI. The SQL special case matches `configs/sql.*.yml`, not every document selected by the SQL schema.
+Trace `src/languageservice/services/yamlFormatter.ts` in order: Prettier YAML, inline JavaScript, then block JavaScript. Check configuration precedence, disabled formatting, quote/indent settings and the exact URI. The SQL special case matches `configs/sql.yml` and `configs/sql.<name>.yml` (and `.yaml`), mirroring the SQL schema selection in `notificationHandlers.ts`; keep the two patterns in sync.
 
 In `test/formatter.test.ts` assert the edited text, including delimiter indentation and line breaks. For SQL, cover `${variable}`, escaped and nested placeholders, `typeof`, `$EB_CONSTANT(...)` and `$EB_CONTEXT(...)` as relevant. Compare with a non-SQL URI and format twice to catch unstable output.
 
