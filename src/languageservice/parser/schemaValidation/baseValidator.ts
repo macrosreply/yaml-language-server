@@ -686,6 +686,26 @@ export abstract class BaseValidator {
       const noPropertyMatches: JSONSchema[] = [];
       const validResults: ValidationResult[] = [];
       let bestMatch: IValidationMatch | null = null;
+      const propertyValueMatches =
+        callFromAutoComplete && !maxOneMatch && !isKubernetes && node.type === 'object' ? matchingSchemas.newSub() : undefined;
+
+      const hasExactPropertyValue = (alternative: JSONSchema): boolean =>
+        (node as ObjectASTNode).properties.some(({ keyNode, valueNode }) => {
+          if (
+            !valueNode ||
+            valueNode.length === 0 ||
+            !alternative.properties ||
+            !Object.prototype.hasOwnProperty.call(alternative.properties, keyNode.value)
+          ) {
+            return false;
+          }
+          const property = asSchema(alternative.properties[keyNode.value]);
+          const value = getNodeValue(valueNode);
+          return (
+            (isDefined(property?.const) && equals(value, property.const, valueNode.type)) ||
+            property?.enum?.some((entry) => equals(value, entry, valueNode.type))
+          );
+        });
 
       for (const subSchemaRef of alternatives) {
         const subSchema = { ...asSchema(subSchemaRef) } as JSONSchema;
@@ -701,6 +721,8 @@ export abstract class BaseValidator {
         }
         if (!subValidationResult.hasProblems()) {
           validResults.push(subValidationResult);
+        } else if (propertyValueMatches && subValidationResult.primaryValueMatches > 0 && hasExactPropertyValue(subSchema)) {
+          propertyValueMatches.merge(subMatchingSchemas);
         }
 
         if (!bestMatch) {
@@ -731,6 +753,15 @@ export abstract class BaseValidator {
           validationResult.enumValues = (validationResult.enumValues || []).concat(bestMatch.validationResult.enumValues);
         }
         matchingSchemas.merge(bestMatch.matchingSchemas);
+        // A permissive fallback can validate an incomplete object without knowing its component type.
+        // Keep suggestions from explicitly matching alternatives without changing the validation result.
+        if (
+          propertyValueMatches?.schemas.length &&
+          !bestMatch.validationResult.hasProblems() &&
+          !hasExactPropertyValue(bestMatch.schema)
+        ) {
+          matchingSchemas.merge(propertyValueMatches);
+        }
       }
 
       if (validResults.length > 0) {

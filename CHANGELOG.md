@@ -1,3 +1,7 @@
+### Unreleased
+
+- Fix: Keep schema-based property suggestions for named eBuilder components nested under `children` when an existing property value is incomplete or does not match the component schema. Validation is unchanged.
+
 ### 2.0.0
 
 - Breaking: Replace the separate CommonJS, UMD, and ESM builds with one ESM build, including TypeScript declarations, under `out/src`. Consumers referencing `out/server/src`, `lib/esm`, or `lib/umd` must update their paths and ensure their configuration supports ESM.
