@@ -294,13 +294,13 @@ list:
         assert.equal(edits[0].newText, expected);
       });
 
-      it('Formatting turns a quoted inline expression into a | block when formatting would add the YAML quote', async () => {
+      it('Formatting puts standalone quoted expressions on one line beneath | regardless of JavaScript quotes', async () => {
         const content = [
           'a:',
           `  label: '\${{ $x ? "Yes" : "No" }}' # note`,
           '  items:',
           `    - '\${{ $y ? "a" : b }}'`,
-          `    - key: "\${{ $z ? 'c' : d }}"`,
+          `    - key: "\${{ $z+1 }}"`,
           `  title: 'Hello \${{ $x ? "a" : b }}'`,
           '',
         ].join('\n');
@@ -311,15 +311,12 @@ list:
           const expected = [
             'a:',
             `${i(1)}label: | # note`,
-            `${i(2)}\${{`,
-            `${i(3)}$x ? 'Yes' : 'No'`,
-            `${i(2)}}}`,
+            `${i(2)}\${{ $x ? 'Yes' : 'No' }}`,
             `${i(1)}items:`,
             `${i(2)}- |`,
-            `${i(3)}\${{`,
-            `${i(4)}$y ? 'a' : b`,
-            `${i(3)}}}`,
-            `${i(2)}- key: "\${{ $z ? 'c' : d }}"`,
+            `${i(3)}\${{ $y ? 'a' : b }}`,
+            `${i(2)}- key: |`,
+            `  ${i(3)}\${{ $z + 1 }}`,
             `${i(1)}title: 'Hello \${{ $x ? "a" : b }}'`,
             '',
           ].join('\n');
@@ -328,6 +325,53 @@ list:
           assert.equal(edits[0].newText, expected, `tabSize ${tabSize}`);
           assert.deepEqual(await parseSetup(expected, options), [], `stable with tabSize ${tabSize}`);
         }
+      });
+
+      it('Formatting decodes both YAML quote styles before converting expressions, but keeps flow values quoted', async () => {
+        const content = [
+          '"quoted key": "${{ user.name ?? \\"unknown\\" }}"',
+          `test: '\${{ value ?? ''fallback'' }}'`,
+          'handler: "${{ ()=>{return \\"two  spaces\\"}}}"',
+          'flow: ["${{ user.name }}"]',
+          'template: "${{ first }} and ${{ last }}"',
+          'ordinary: "ordinary text"',
+          '',
+        ].join('\n');
+        const expected = [
+          '"quoted key": |',
+          '  ${{ user.name ?? "unknown" }}',
+          'test: |',
+          '  ${{ value ?? "fallback" }}',
+          'handler: |',
+          '  ${{ ()=>{return "two  spaces"} }}',
+          'flow: ["${{ user.name }}"]',
+          'template: "${{ first }} and ${{ last }}"',
+          'ordinary: "ordinary text"',
+          '',
+        ].join('\n');
+        const options = { tabSize: 2, quoteStyle: 'preserve' } as const;
+
+        assert.equal(applyEdits(content, await parseSetup(content, options)), expected);
+        assert.deepEqual(await parseSetup(expected, options), []);
+      });
+
+      it('Formatting keeps inline SQL JavaScript on one line without dropping statement separators', async () => {
+        const content = 'value: "${{ const x = ${myVar}; return x * 2 }}"\n';
+        const expected = 'value: |\n  ${{ const x = ${myVar}; return x * 2 }}\n';
+        const options = { tabSize: 2 };
+        const uri = 'file:///workspace/configs/sql.yml';
+
+        assert.equal(applyEdits(content, await parseSetup(content, options, uri)), expected);
+        assert.deepEqual(await parseSetup(expected, options, uri), []);
+      });
+
+      it('Formatting keeps a quoted expression on one line beneath | even with prose wrapping enabled', async () => {
+        const content = 'value: "${{ firstOption ?? secondOption ?? thirdOption ?? fourthOption }}" # note\n';
+        const expected = 'value: | # note\n  ${{ firstOption ?? secondOption ?? thirdOption ?? fourthOption }}\n';
+        const options = { tabSize: 2, printWidth: 24, proseWrap: 'always' };
+
+        assert.equal(applyEdits(content, await parseSetup(content, options)), expected);
+        assert.deepEqual(await parseSetup(expected, options), []);
       });
 
       it('Formatting does not add defensive leading semicolon for embedded arrow function expression', async () => {

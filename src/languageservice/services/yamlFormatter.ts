@@ -15,6 +15,7 @@ import * as babelPlugin from 'prettier/plugins/babel';
 import * as estreePlugin from 'prettier/plugins/estree';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { URI } from 'vscode-uri';
+import { isCollection, isSeq, LineCounter, parseAllDocuments, visit } from 'yaml';
 
 const quoteStyles: readonly QuoteStyle[] = ['avoidEscapes', 'consistent', 'preserve'];
 
@@ -87,6 +88,13 @@ interface QuotedScalar {
   start: number;
   /** Index of the closing quote. */
   end: number;
+}
+
+interface StandaloneInlineExpression {
+  code: string;
+  indent: string;
+  lastLine: number;
+  blockHeader?: string;
 }
 
 export class YAMLFormatter {
@@ -162,7 +170,8 @@ export class YAMLFormatter {
         formattedWithInlineEmbeddedJs,
         options,
         resolvedConfig,
-        document.uri
+        document.uri,
+        prettierOptions.tabWidth
       );
 
       if (formattedWithEmbeddedJs === text) {
@@ -176,11 +185,6 @@ export class YAMLFormatter {
     }
   }
 
-  /**
-   * When formatting would put the quote character of the enclosing YAML-quoted scalar into the code
-   * (e.g. `'${{ a ? "x" : b }}'` with `singleQuote`), the scalar would no longer be valid YAML.
-   * A scalar holding only that expression is rewritten as a `|` block; otherwise it is left unchanged.
-   */
   private async formatInlineEmbeddedJavaScriptExpressions(
     text: string,
     options: Partial<FormattingOptions> & CustomFormatterOptions,
@@ -191,8 +195,25 @@ export class YAMLFormatter {
     const lines = text.split(/\r?\n/);
     const output: string[] = [];
     const expressionPattern = /\$\{\{([\s\S]*?)\}\}/g;
+    const standaloneExpressions = this.getStandaloneInlineExpressions(text, lines, yamlTabWidth);
+    const isSqlConfig = this.isSqlConfigFile(documentUri);
 
-    for (const line of lines) {
+    for (let index = 0; index < lines.length; index++) {
+      const standalone = standaloneExpressions.get(index);
+      if (standalone) {
+        const { code, indent, lastLine, blockHeader } = standalone;
+        const formattedCode = await this.formatEmbeddedJavaScript(code, options, resolvedConfig, documentUri, true);
+        // Flattening formatted JavaScript could lose statement separators or change string contents.
+        const inlineCode = formattedCode && !/[\r\n\u2028\u2029]/.test(formattedCode) ? formattedCode : code;
+        if (blockHeader !== undefined) {
+          output.push(blockHeader);
+        }
+        output.push(`${indent}\${{ ${inlineCode} }}`);
+        index = lastLine;
+        continue;
+      }
+
+      const line = lines[index];
       // Block scalar delimiters are handled by formatEmbeddedJavaScriptBlocks.
       if (!line.includes('${{') || line.trim() === '${{' || line.trim() === '}}') {
         output.push(line);
@@ -203,7 +224,6 @@ export class YAMLFormatter {
       let rebuilt = '';
       let lastIndex = 0;
       let changed = false;
-      let blockLines: string[] | null = null;
       let match: RegExpExecArray | null;
 
       while ((match = expressionPattern.exec(line)) !== null) {
@@ -211,13 +231,13 @@ export class YAMLFormatter {
         const inner = match[1];
         let replacement = original;
 
-        const formattedInner = await this.formatEmbeddedJavaScript(inner, options, resolvedConfig, documentUri, true);
+        const formattedInner = await this.formatEmbeddedJavaScript(inner, options, resolvedConfig, documentUri, !isSqlConfig);
         if (formattedInner) {
           let inlineInner = formattedInner.trim();
 
           // Keep non-SQL inline expressions single-line even when Prettier breaks groups.
           // SQL config files intentionally preserve line breaks for readability/placeholders.
-          if (!this.isSqlConfigFile(documentUri) && inlineInner.includes('\n')) {
+          if (!isSqlConfig && inlineInner.includes('\n')) {
             inlineInner = inlineInner
               .replace(/\s*\n\s*/g, ' ')
               .replace(/\s+/g, ' ')
@@ -234,11 +254,6 @@ export class YAMLFormatter {
           const start = match.index;
           const scalar = quotedScalars.find((s) => s.start < start && start + original.length <= s.end);
           if (scalar && inlineInner.includes(scalar.quote)) {
-            blockLines = this.toBlockScalar(line, scalar, original, inlineInner, yamlTabWidth);
-            if (blockLines) {
-              expressionPattern.lastIndex = 0;
-              break;
-            }
             replacement = original;
           }
         }
@@ -251,11 +266,7 @@ export class YAMLFormatter {
         lastIndex = match.index + original.length;
       }
 
-      if (blockLines) {
-        output.push(...blockLines);
-      } else {
-        output.push(changed ? rebuilt + line.slice(lastIndex) : line);
-      }
+      output.push(changed ? rebuilt + line.slice(lastIndex) : line);
     }
 
     return output.join('\n');
@@ -323,47 +334,78 @@ export class YAMLFormatter {
     return -1;
   }
 
-  /**
-   * Rewrites `key: '${{ code }}'` (or `- '${{ code }}'`) as a `|` block with `${{` and `}}` on their
-   * own lines, indented the way Prettier indents block scalars. Returns null when the scalar holds
-   * more than the expression or the line has an unsupported shape.
-   */
-  private toBlockScalar(line: string, scalar: QuotedScalar, expression: string, code: string, tabWidth: number): string[] | null {
-    if (line.slice(scalar.start + 1, scalar.end).trim() !== expression) {
-      return null;
+  private getStandaloneInlineExpressions(
+    text: string,
+    lines: string[],
+    tabWidth: number
+  ): Map<number, StandaloneInlineExpression> {
+    const expressions = new Map<number, StandaloneInlineExpression>();
+    if (!/['"]\s*\$\{\{|\|[^\n]*\n\s*\$\{\{/.test(text)) {
+      return expressions;
     }
 
-    const rest = line.slice(scalar.end + 1).trim();
-    if (rest && !rest.startsWith('#')) {
-      return null;
+    const lineCounter = new LineCounter();
+    for (const document of parseAllDocuments(text, { lineCounter })) {
+      visit(document, {
+        Node(key, node) {
+          // Block scalars are not valid in flow collections or as implicit keys.
+          if (key === 'key' || (isCollection(node) && node.flow)) {
+            return visit.SKIP;
+          }
+        },
+        Scalar(key, node, path) {
+          const isLiteral = node.type === 'BLOCK_LITERAL';
+          if (
+            key === 'key' ||
+            (!isLiteral && node.type !== 'QUOTE_SINGLE' && node.type !== 'QUOTE_DOUBLE') ||
+            typeof node.value !== 'string'
+          ) {
+            return;
+          }
+          const expression = /^\$\{\{(.*)\}\}$/.exec(node.value.trim());
+          if (!expression || /\}\}.*\$\{\{/.test(expression[1])) {
+            return;
+          }
+
+          const code = expression[1].trim();
+          const start = lineCounter.linePos(node.range[0]);
+          if (isLiteral) {
+            // Handle an existing one-line body too, so another format pass keeps it inline.
+            let index = start.line;
+            while (lines[index]?.trim() === '') {
+              index++;
+            }
+            expressions.set(index, { code, indent: /^ */.exec(lines[index])[0], lastLine: index });
+            return;
+          }
+
+          const end = lineCounter.linePos(node.range[1]);
+          const prefix = lines[start.line - 1].slice(0, start.col - 1);
+          const rest = lines[end.line - 1].slice(end.col - 1);
+          const indent = /^ *(?:- +)*/.exec(prefix)[0];
+          // A sequence value indents from its dash; a mapping value indents from past the dash.
+          const anchorColumn = isSeq(path.at(-1)) && indent.includes('-') ? indent.lastIndexOf('-') : indent.length;
+          const header = prefix.trimEnd();
+          expressions.set(start.line - 1, {
+            code,
+            indent: ' '.repeat(anchorColumn + tabWidth),
+            lastLine: end.line - 1,
+            blockHeader: `${header ? `${header} ` : ''}|${rest}`,
+          });
+        },
+      });
     }
-
-    const prefix = line.slice(0, scalar.start);
-    const shape = /^(\s*)((?:-\s+)*)([^\s#'"[\]{},?-][^#'"[\]{}]*:\s+)?$/.exec(prefix);
-    if (!shape || (!shape[2] && !shape[3])) {
-      return null;
-    }
-
-    const [, indent, sequence, key] = shape;
-    const anchorColumn = key ? indent.length + sequence.length : indent.length + sequence.trimEnd().length - 1;
-    const contentIndent = ' '.repeat(anchorColumn + tabWidth);
-
-    return [
-      `${prefix.trimEnd()} |${rest ? ` ${rest}` : ''}`,
-      `${contentIndent}\${{`,
-      ...code.split('\n').map((codeLine) => `${contentIndent}${' '.repeat(tabWidth)}${codeLine}`),
-      `${contentIndent}}}`,
-    ];
+    return expressions;
   }
 
   private async formatEmbeddedJavaScriptBlocks(
     text: string,
     options: Partial<FormattingOptions> & CustomFormatterOptions,
     resolvedConfig: Options | null,
-    documentUri: string
+    documentUri: string,
+    indentSize: number
   ): Promise<string> {
     const lines = text.split(/\r?\n/);
-    const indentSize = ((options.tabWidth as number) || options.tabSize || YAMLFormatter.INDENT_FALLBACK) as number;
 
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].trim() !== '${{') {
@@ -412,7 +454,7 @@ export class YAMLFormatter {
     options: Partial<FormattingOptions> & CustomFormatterOptions,
     resolvedConfig: Options | null,
     documentUri: string,
-    isInline = false
+    preferSingleLine = false
   ): Promise<string | null> {
     const normalized = this.dedent(rawCode).trim();
     if (!normalized) {
@@ -451,9 +493,8 @@ export class YAMLFormatter {
         trailingComma:
           resolvedConfig?.trailingComma ??
           (options.trailingComma === false ? 'none' : options.trailingComma === true ? 'all' : 'all'),
-        // For non-SQL inline expressions, always force a very high printWidth
-        // to prevent unwanted line wrapping before inline reconstruction.
-        ...(isInline && !isSqlConfig ? { printWidth: 9999 } : {}),
+        // Prevent width-based breaks when the expression should stay inline.
+        ...(preferSingleLine ? { printWidth: 9999 } : {}),
         semi: false,
       });
       let result = formatted.trimEnd();
