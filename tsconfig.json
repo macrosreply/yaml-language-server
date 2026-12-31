@@ -2,18 +2,19 @@
   "compilerOptions": {
     "alwaysStrict": true,
     "declaration": true,
-    "forceConsistentCasingInFileNames": true,
     "lib": ["es2020", "WebWorker"],
-    "module": "commonjs",
-    "moduleResolution": "node",
-    "outDir": "./out/server",
-    "sourceMap": true,
-    "target": "es2020",
-    "allowSyntheticDefaultImports": true,
+    "module": "nodenext",
+    "noImplicitAny": false,
+    "noImplicitThis": false,
+    "outDir": "./out",
     "skipLibCheck": true,
-    "allowJs": true,
-    "resolveJsonModule": true
+    "sourceMap": true,
+    "strictFunctionTypes": false,
+    "strictNullChecks": false,
+    "target": "es2020",
+    "types": ["node"],
+    "useUnknownInCatchVariables": false
   },
   "include": ["src", "test"],
-  "exclude": ["node_modules", "out"]
+  "exclude": ["node_modules", "out", "test/JSON-Schema-Test-Suite"]
 }

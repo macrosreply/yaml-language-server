@@ -5,36 +5,28 @@
 
 import * as l10n from '@vscode/l10n';
 import * as path from 'path';
-import { ErrorCode } from 'vscode-json-languageservice';
-import {
-  CodeAction,
-  CodeActionKind,
-  Command,
-  Diagnostic,
-  Position,
-  Range,
-  TextEdit,
-  WorkspaceEdit,
-} from 'vscode-languageserver-types';
-import { ClientCapabilities, CodeActionParams } from 'vscode-languageserver-protocol';
-import { TextDocument } from 'vscode-languageserver-textdocument';
+import { ErrorCode } from '../jsonLanguageTypes.js';
+import type { Diagnostic, WorkspaceEdit } from 'vscode-languageserver-types';
+import { CodeAction, CodeActionKind, Command, Position, Range, TextEdit } from 'vscode-languageserver-types';
+import type { ClientCapabilities, CodeActionParams } from 'vscode-languageserver';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
 
-import { CST, isMap, isSeq, isScalar, Scalar, visit, YAMLMap } from 'yaml';
-import { SourceToken } from 'yaml/dist/parse/cst';
+import type { Scalar, YAMLMap } from 'yaml';
+import { CST, isMap, isSeq, isScalar, visit } from 'yaml';
 
-import { YamlCommands } from '../../commands';
-import { TextBuffer } from '../utils/textBuffer';
-import { toYamlStringScalar } from '../utils/yamlScalar';
-import { LanguageSettings } from '../yamlLanguageService';
-import { YAML_SOURCE } from '../parser/schemaValidation/baseValidator';
-import { getFirstNonWhitespaceCharacterAfterOffset } from '../utils/strings';
-import { matchOffsetToDocument } from '../utils/arrUtils';
-import { yamlDocumentsCache } from '../parser/yaml-documents';
+import { YamlCommands } from '../../commands.js';
+import { TextBuffer } from '../utils/textBuffer.js';
+import { toYamlStringScalar } from '../utils/yamlScalar.js';
+import type { LanguageSettings } from '../yamlLanguageService.js';
+import { YAML_SOURCE } from '../parser/schemaValidation/baseValidator.js';
+import { getFirstNonWhitespaceCharacterAfterOffset } from '../utils/strings.js';
+import { matchOffsetToDocument } from '../utils/arrUtils.js';
+import { yamlDocumentsCache } from '../parser/yaml-documents.js';
 
-import { BlockStringRewriter } from '../utils/block-string-rewriter';
-import { FlowStyleRewriter } from '../utils/flow-style-rewriter';
+import { BlockStringRewriter } from '../utils/block-string-rewriter.js';
+import { FlowStyleRewriter } from '../utils/flow-style-rewriter.js';
 
-import { ASTNode } from '../jsonASTTypes';
+import type { ASTNode } from '../jsonLanguageTypes.js';
 
 interface YamlDiagnosticData {
   schemaUri: string[];
@@ -192,7 +184,7 @@ export class YamlCodeActions {
     const result = [];
     const buffer = new TextBuffer(document);
     for (const diag of diagnostics) {
-      if (diag.message.startsWith('Unused anchor') && diag.source === YAML_SOURCE) {
+      if (typeof diag.message === 'string' && diag.message.startsWith('Unused anchor') && diag.source === YAML_SOURCE) {
         const range = Range.create(diag.range.start, diag.range.end);
         const actual = buffer.getText(range);
         const lineContent = buffer.getLineContent(range.end.line);
@@ -313,12 +305,12 @@ export class YamlCodeActions {
         if (node && isMap(node.internalNode)) {
           const sorted: YAMLMap = structuredClone(node.internalNode);
 
-          const _getTrailingTokens = (value: CST.Token): SourceToken[] => {
+          const _getTrailingTokens = (value: CST.Token): CST.SourceToken[] => {
             if (!value) return;
             if (CST.isScalar(value)) {
               if (value.type === 'block-scalar') {
                 value.props ??= [];
-                return value.props as SourceToken[];
+                return value.props as CST.SourceToken[];
               }
               value.end ??= [];
               return value.end;
@@ -364,7 +356,7 @@ export class YamlCodeActions {
                 _getTrailingTokens(uItem.value)?.find((p) => p.type === 'newline' && p.offset < node.offset + node.length) ??
                 null;
               if (uNewLineToken && itemNewLineIndex < 0 && itemTokens) {
-                itemTokens.push({ type: 'newline', indent: 0, offset: item.value.offset, source: '\n' } as SourceToken);
+                itemTokens.push({ type: 'newline', indent: 0, offset: item.value.offset, source: '\n' });
               }
               if (!uNewLineToken && itemNewLineIndex > -1 && itemTokens) {
                 itemTokens.splice(itemNewLineIndex, 1);

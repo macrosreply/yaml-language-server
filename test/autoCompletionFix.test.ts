@@ -3,22 +3,30 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CompletionItemKind, CompletionList, InsertTextFormat, Position, Range } from 'vscode-languageserver-types';
-import { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers';
-import { LanguageService } from '../src/languageservice/yamlLanguageService';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
-import { ServiceSetup } from './utils/serviceSetup';
+import { describe, it, before, beforeEach, afterEach } from 'node:test';
+
+import type { CompletionList } from 'vscode-languageserver-types';
+import { CompletionItemKind, InsertTextFormat, Position, Range, TextEdit } from 'vscode-languageserver-types';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import type { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers.js';
+import type { LanguageService } from '../src/languageservice/yamlLanguageService.js';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import type { TestCustomSchemaProvider } from './utils/testHelper.js';
 import {
   caretPosition,
   SCHEMA_ID,
   setupLanguageService,
   setupSchemaIDTextDocument,
-  TestCustomSchemaProvider,
-} from './utils/testHelper';
+  withoutRegionCompletions,
+} from './utils/testHelper.js';
 import { expect } from 'chai';
-import { createExpectedCompletion } from './utils/verifyError';
-import * as path from 'path';
-import { JSONSchema } from './../src/languageservice/jsonSchema';
+import { createExpectedCompletion } from './utils/verifyError.js';
+import type { JSONSchema } from './../src/languageservice/jsonSchema.js';
+
+import nestedObjectArraySchema from './fixtures/test-nested-object-array.json' with { type: 'json' };
+import completionOneOfSchema from './fixtures/test-completion-oneOf.json' with { type: 'json' };
 
 describe('Auto Completion Fix Tests', () => {
   let languageSettingsSetup: ServiceSetup;
@@ -54,10 +62,12 @@ describe('Auto Completion Fix Tests', () => {
     const testTextDocument = setupSchemaIDTextDocument(content);
     yamlSettings.documents = new TextDocumentTestManager();
     (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
-    return languageHandler.completionHandler({
-      position: Position.create(line, character),
-      textDocument: testTextDocument,
-    });
+    return languageHandler
+      .completionHandler({
+        position: Position.create(line, character),
+        textDocument: testTextDocument,
+      })
+      .then(withoutRegionCompletions);
   }
 
   /**
@@ -73,15 +83,171 @@ describe('Auto Completion Fix Tests', () => {
     const testTextDocument = setupSchemaIDTextDocument(content2);
     yamlSettings.documents = new TextDocumentTestManager();
     (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
-    return languageHandler.completionHandler({
-      position: testTextDocument.positionAt(position),
-      textDocument: testTextDocument,
-    });
+    return languageHandler
+      .completionHandler({
+        position: testTextDocument.positionAt(position),
+        textDocument: testTextDocument,
+      })
+      .then(withoutRegionCompletions);
   }
 
   afterEach(() => {
     schemaProvider.deleteSchema(SCHEMA_ID);
+    yamlSettings.yamlFormatterSettings.singleQuote = false;
     languageService.configure(languageSettingsSetup.languageSettings);
+  });
+
+  describe('quoted value completions', () => {
+    async function expectQuotedEdit(input: string, label: string, output: string): Promise<void> {
+      const { position, content } = caretPosition(input);
+      const document = setupSchemaIDTextDocument(content);
+      const { items } = await parseCaret(input);
+      const item = items.find((item) => item.label === label);
+      const edit = item?.textEdit;
+      if (!TextEdit.is(edit)) throw new Error(`Missing text edit for ${label} in ${input}`);
+      const prefix = document.getText(Range.create(edit.range.start, document.positionAt(position)));
+      expect(item.filterText.startsWith(prefix)).to.be.true;
+      expect(item.insertTextFormat).to.equal(InsertTextFormat.PlainText);
+      expect(TextDocument.applyEdits(document, [edit, ...(item.additionalTextEdits ?? [])])).to.equal(output);
+    }
+
+    for (const quote of ['"', "'"]) {
+      it(`uses the typed ${quote} even when formatting prefers the other quote style`, async () => {
+        yamlSettings.yamlFormatterSettings.singleQuote = quote === '"';
+        languageService.configure(languageSettingsSetup.languageSettings);
+        schemaProvider.addSchema(SCHEMA_ID, {
+          type: 'object',
+          properties: { security: { enum: ['off', 'on', `don't say "no" to $1`] } },
+        });
+
+        const escaped = quote === "'" ? `don''t say "no" to $1` : `don't say \\"no\\" to $1`;
+        for (const value of ['on', escaped]) {
+          const label = `${quote}${value}${quote}`;
+          await expectQuotedEdit(`security: ${quote}|${quote}| # comment`, label, `security: ${label} # comment`);
+        }
+        for (const prefix of ['', 'o']) {
+          await expectQuotedEdit(
+            `security: ${quote}${prefix}|\n|other: true`,
+            `${quote}on${quote}`,
+            `security: ${quote}on${quote}\nother: true`
+          );
+        }
+      });
+    }
+
+    it('offers numbers, booleans, null, and objects only outside quotes', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          port: { type: 'integer', default: 8080 },
+          enabled: { type: 'boolean' },
+          optional: { type: 'null' },
+          settings: { type: 'object', default: { a: 1 } },
+        },
+      });
+      for (const singleQuote of [false, true]) {
+        yamlSettings.yamlFormatterSettings.singleQuote = singleQuote;
+        languageService.configure(languageSettingsSetup.languageSettings);
+        for (const [key, prefix, value] of [
+          ['port', '8', '8080'],
+          ['enabled', 'tr', 'true'],
+          ['optional', 'nu', 'null'],
+          ['settings', '', 'Default value'],
+        ]) {
+          for (const quote of ['"', "'"]) {
+            expect((await parseCaret(`${key}: ${quote}${prefix}|${quote}|`)).items).to.be.empty;
+            expect((await parseCaret(`${key}: ${quote}${prefix}|\n|`)).items).to.be.empty;
+          }
+          const { items } = await parseCaret(`${key}: ${prefix}|\n|`);
+          expect(items.map(({ label }) => label)).to.include(value);
+        }
+      }
+    });
+
+    it('offers the string value when an enum mixes strings and other scalars', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: { value: { enum: [8080, true, null, 'null'] } },
+      });
+
+      const { items } = await parseCaret('value: "nu|"|');
+      expect(items.map(({ label }) => label)).to.deep.equal(['"null"']);
+    });
+
+    it('shows and inserts the double-quoted representation of a multiline string', async () => {
+      yamlSettings.yamlFormatterSettings.singleQuote = true;
+      languageService.configure(languageSettingsSetup.languageSettings);
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: { message: { type: 'string', enum: ['foo\nbar'] } },
+      });
+
+      await expectQuotedEdit("message: 'fo|'|", '"foo↵bar"', 'message: "foo\\nbar"');
+    });
+
+    it('replaces the entire contents of a quoted sequence item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: { items: { type: 'array', items: { type: 'string', enum: ['off', 'on'] } } },
+      });
+
+      await expectQuotedEdit("items: ['o|x|']", "'on'", "items: ['on']");
+    });
+
+    it('replaces the entire quoted value in other positions', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          security: { enum: ['off', 'on'] },
+          items: { type: 'array', items: { enum: ['off', 'on'] } },
+          nested: { type: 'object', properties: { mode: { enum: ['off', 'on'] } } },
+        },
+      });
+
+      for (const [input, output] of [
+        ['items:\n  - "|"|', 'items:\n  - "on"'],
+        ['security: "|"|\r\nother: true', 'security: "on"\r\nother: true'],
+        ['security: "o|"|', 'security: "on"'],
+        ['security: !!str "|"|', 'security: !!str "on"'],
+        ['security: &a "|"|', 'security: &a "on"'],
+        ['nested: {mode: "|"|}', 'nested: {mode: "on"}'],
+        ['security: "|\n|  "\nother: true', 'security: "on"\nother: true'],
+        ['security: "\n  o|"|\nother: true', 'security: "on"\nother: true'],
+        ['security: "x\n  o|n|\n  y"', 'security: "on"'],
+      ]) {
+        await expectQuotedEdit(input, '"on"', output);
+      }
+    });
+  });
+
+  describe('nullable string defaults in object snippets', () => {
+    for (const required of [false, true]) {
+      for (const value of [null, 'null']) {
+        it(`should retain completions for ${required ? 'required' : 'optional'} properties with default ${JSON.stringify(value)}`, async () => {
+          schemaProvider.addSchema(SCHEMA_ID, {
+            type: 'object',
+            properties: {
+              first: { type: 'integer' },
+              second: {
+                type: 'object',
+                required: required ? ['name'] : [],
+                properties: {
+                  name: { type: ['string', 'null'], default: value },
+                },
+              },
+              third: { type: 'integer' },
+            },
+          });
+
+          const completion = await parseSetup('', 0, 0);
+          expect(completion.items.map((item) => item.label)).to.include.members(['first', 'second', 'third']);
+          const expectedValue = value === null ? 'null' : '"null"';
+          expect(completion.items.find((item) => item.label === 'second').insertText).to.equal(
+            `second:\n  name: \${1:${expectedValue}}`
+          );
+        });
+      }
+    }
   });
 
   it('should show completion on map under array', async () => {
@@ -199,9 +365,7 @@ spec:
   });
 
   it('should complete  array', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const schema = require(path.join(__dirname, './fixtures/test-nested-object-array.json'));
-    schemaProvider.addSchema(SCHEMA_ID, schema);
+    schemaProvider.addSchema(SCHEMA_ID, nestedObjectArraySchema as JSONSchema);
     const content = `objA:
   - name: nameA1
       
@@ -214,9 +378,7 @@ objB:
   });
 
   it('should complete array item for "oneOf" schema', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const schema = require(path.join(__dirname, './fixtures/test-completion-oneOf.json'));
-    schemaProvider.addSchema(SCHEMA_ID, schema);
+    schemaProvider.addSchema(SCHEMA_ID, completionOneOfSchema);
     const content = `metadata:
   Selector:
     query:
@@ -909,6 +1071,198 @@ objB:
       const content = 'entities:\n  - |\n|';
       const completion = await parseCaret(content);
       expect(completion.items.map((i) => i.label)).to.be.deep.eq(['enum1', 'entityProp', 'entity object']);
+    });
+  });
+
+  describe('conditional schemas', () => {
+    it('should not suggest value from conditional if branch', async () => {
+      const schema: JSONSchema = {
+        required: ['on'],
+        type: 'object',
+        properties: {
+          on: {
+            type: 'object',
+            properties: {
+              workflow_dispatch: {
+                $comment: 'https://github.blog/changelog/2020-07-06-github-actions-manual-triggers-with-workflow_dispatch/',
+                description:
+                  "You can now create workflows that are manually triggered with the new workflow_dispatch event. You will then see a 'Run workflow' button on the Actions tab, enabling you to easily trigger a run.",
+                properties: {
+                  inputs: {
+                    $comment:
+                      'https://help.github.com/en/github/automating-your-workflow-with-github-actions/metadata-syntax-for-github-actions#inputs',
+                    description:
+                      'Input parameters allow you to specify data that the action expects to use during runtime. GitHub stores input parameters as environment variables. Input ids with uppercase letters are converted to lowercase during runtime. We recommended using lowercase input ids.',
+                    type: 'object',
+                    patternProperties: {
+                      '^[_a-zA-Z][a-zA-Z0-9_-]*$': {
+                        $ref: '#/definitions/workflowDispatchInput',
+                      },
+                    },
+                    additionalProperties: false,
+                  },
+                },
+                additionalProperties: false,
+              },
+            },
+          },
+          jobs: {
+            type: 'object',
+          },
+        },
+        definitions: {
+          workflowDispatchInput: {
+            $comment:
+              'https://help.github.com/en/github/automating-your-workflow-with-github-actions/metadata-syntax-for-github-actions#inputsinput_id',
+            description:
+              "A string identifier to associate with the input. The value of <input_id> is a map of the input's metadata. The <input_id> must be a unique identifier within the inputs object. The <input_id> must start with a letter or _ and contain only alphanumeric characters, -, or _.",
+            type: 'object',
+            properties: {
+              description: {
+                $comment:
+                  'https://help.github.com/en/github/automating-your-workflow-with-github-actions/metadata-syntax-for-github-actions#inputsinput_iddescription',
+                description: 'A string description of the input parameter.',
+                type: 'string',
+              },
+              deprecationMessage: {
+                description: 'A string shown to users using the deprecated input.',
+                type: 'string',
+              },
+              required: {
+                $comment:
+                  'https://help.github.com/en/github/automating-your-workflow-with-github-actions/metadata-syntax-for-github-actions#inputsinput_idrequired',
+                description:
+                  'A boolean to indicate whether the action requires the input parameter. Set to true when the parameter is required.',
+                type: 'boolean',
+              },
+              default: {
+                $comment:
+                  'https://help.github.com/en/github/automating-your-workflow-with-github-actions/metadata-syntax-for-github-actions#inputsinput_iddefault',
+                description:
+                  "A string representing the default value. The default value is used when an input parameter isn't specified in a workflow file.",
+              },
+              type: {
+                $comment:
+                  'https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#onworkflow_dispatchinputsinput_idtype',
+                description: 'A string representing the type of the input.',
+                type: 'string',
+                enum: ['string', 'choice', 'boolean', 'number', 'environment'],
+              },
+              options: {
+                $comment: 'https://github.blog/changelog/2021-11-10-github-actions-input-types-for-manual-workflows',
+                description: 'The options of the dropdown list, if the type is a choice.',
+                type: 'array',
+                items: {
+                  type: 'string',
+                },
+                minItems: 1,
+              },
+            },
+            allOf: [
+              {
+                if: {
+                  properties: {
+                    type: {
+                      const: 'string',
+                    },
+                  },
+                  required: ['type'],
+                },
+                then: {
+                  properties: {
+                    default: {
+                      type: 'string',
+                    },
+                  },
+                },
+              },
+              {
+                if: {
+                  properties: {
+                    type: {
+                      const: 'boolean',
+                    },
+                  },
+                  required: ['type'],
+                },
+                then: {
+                  properties: {
+                    default: {
+                      type: 'boolean',
+                    },
+                  },
+                },
+              },
+              {
+                if: {
+                  properties: {
+                    type: {
+                      const: 'number',
+                    },
+                  },
+                  required: ['type'],
+                },
+                then: {
+                  properties: {
+                    default: {
+                      type: 'number',
+                    },
+                  },
+                },
+              },
+              {
+                if: {
+                  properties: {
+                    type: {
+                      const: 'environment',
+                    },
+                  },
+                  required: ['type'],
+                },
+                then: {
+                  properties: {
+                    default: {
+                      type: 'string',
+                    },
+                  },
+                },
+              },
+              {
+                if: {
+                  properties: {
+                    type: {
+                      const: 'choice',
+                    },
+                  },
+                  required: ['type'],
+                },
+                then: {
+                  required: ['options'],
+                },
+              },
+            ],
+            additionalProperties: false,
+          },
+        },
+      };
+      schemaProvider.addSchema(SCHEMA_ID, schema);
+
+      const content = `name: Check configuration schema changes
+
+on:
+  workflow_dispatch:
+    inputs:
+      sdaf:
+        
+
+jobs:
+  foo:
+    uses: repo/test.yml@main`;
+      const completion = await parseSetup(content, 7, 8);
+      const labels = completion.items.map((i) => i.label);
+
+      expect(labels).to.include.members(['description', 'required', 'default', 'type', 'options']);
+      expect(labels.filter((label) => label === 'GitHub Workflow')).to.be.empty;
     });
   });
 

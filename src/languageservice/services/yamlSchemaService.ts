@@ -4,57 +4,45 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { JSONSchema, JSONSchemaRef, JSONSchemaMap, SchemaDialect } from '../jsonSchema';
-import { SchemaPriority, SchemaRequestService, WorkspaceContextService } from '../yamlLanguageService';
-import { SettingsState } from '../../yamlSettings';
-import {
-  UnresolvedSchema,
-  ResolvedSchema,
-  JSONSchemaService,
-  SchemaDependencies,
-  ISchemaContributions,
-  SchemaHandle,
-} from 'vscode-json-languageservice/lib/umd/services/jsonSchemaService';
+import type { DiagnosticRelatedInformation } from 'vscode-languageserver-types';
 
-import { URI } from 'vscode-uri';
-import * as l10n from '@vscode/l10n';
-import { SingleYAMLDocument } from '../parser/yamlParser07';
-import { JSONDocument } from '../parser/jsonDocument';
+import type { JSONSchemaDescription, JSONSchemaDescriptionExt } from '../../requestTypes.js';
+import type { SettingsState } from '../../yamlSettings.js';
+import type { PromiseConstructor, SchemaConfiguration } from '../jsonLanguageTypes.js';
+import type { JSONSchema, JSONSchemaMap, JSONSchemaRef } from '../jsonSchema.js';
+import type { JSONDocument } from '../parser/jsonDocument.js';
+import type { SingleYAMLDocument } from '../parser/yamlParser07.js';
+import type { SchemaRequestService, WorkspaceContextService } from '../yamlLanguageService.js';
+import type { SchemaVersions } from '../yamlTypes.js';
+
 import * as path from 'path';
-import { getSchemaFromModeline } from './modelineUtil';
-import { JSONSchemaDescriptionExt } from '../../requestTypes';
-import { SchemaVersions } from '../yamlTypes';
-
-import { parse } from 'yaml';
+import * as l10n from '@vscode/l10n';
 import * as Json from 'jsonc-parser';
-import Ajv, { DefinedError, type AnySchemaObject, type ValidateFunction } from 'ajv';
-import Ajv4 from 'ajv-draft-04';
-import Ajv2019 from 'ajv/dist/2019';
-import Ajv2020 from 'ajv/dist/2020';
-import { autoDetectKubernetesSchemaFromDocument } from './crdUtil';
-import { CRD_CATALOG_URL, KUBERNETES_SCHEMA_URL } from '../utils/schemaUrls';
+import picomatch from 'picomatch';
+import { Range } from 'vscode-languageserver-types';
+import { URI } from 'vscode-uri';
+import { parse } from 'yaml';
 
-const ajv4 = new Ajv4({ allErrors: true });
-const ajv7 = new Ajv({ allErrors: true });
-const ajv2019 = new Ajv2019({ allErrors: true });
-const ajv2020 = new Ajv2020({ allErrors: true });
+import { getDollarSchema } from './dollarUtils.js';
+import {
+  bundledMetaSchemas,
+  isBundledMetaSchema,
+  metaSchemaDrafts,
+  metaSchemaUris,
+  validateAgainstMetaSchema,
+} from './metaSchemas/index.js';
+import { getSchemaFromModeline } from './modelineUtil.js';
+import { ErrorCode, SchemaDraft } from '../jsonLanguageTypes.js';
+import { asSchema } from '../parser/schemaValidation/baseValidator.js';
+import { SchemaPriority } from '../yamlLanguageService.js';
+import { autoDetectKubernetesSchema } from './k8sSchemaUtil.js';
+import { CRD_CATALOG_URL, EMPTY_SCHEMA_URL, isKubernetes, normalizeId, normalizeSchemaDraftUri } from '../utils/schemaUrls.js';
+import * as Strings from '../utils/strings.js';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const jsonSchema04 = require('ajv-draft-04/dist/refs/json-schema-draft-04.json');
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const jsonSchema07 = require('ajv/dist/refs/json-schema-draft-07.json');
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const jsonSchema2019 = require('ajv/dist/refs/json-schema-2019-09/schema.json');
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const jsonSchema2020 = require('ajv/dist/refs/json-schema-2020-12/schema.json');
+const schemaDraftCache = new Map<string, SchemaDraft>();
+const schemaDraftInFlight = new Map<string, Promise<SchemaDraft>>();
 
-const schema04Validator = ajv4.compile(jsonSchema04);
-const schema07Validator = ajv7.compile(jsonSchema07);
-const schema2019Validator = ajv2019.compile(jsonSchema2019);
-const schema2020Validator = ajv2020.compile(jsonSchema2020);
-
-const schemaDialectCache = new Map<string, SchemaDialect>();
-const schemaDialectInFlight = new Map<string, Promise<SchemaDialect>>();
+const PATH_SEP = '/';
 
 // metadata/keywords that don't add constraints and thus don't count as $ref siblings
 const REF_SIBLING_NONCONSTRAINT_KEYS = new Set([
@@ -63,8 +51,9 @@ const REF_SIBLING_NONCONSTRAINT_KEYS = new Set([
   '$schema',
   '$id',
   'id',
-  '_baseUrl',
-  '_dialect',
+  '_baseUri',
+  '_sourceUri',
+  '_schemaDraft',
   '$anchor',
   '$dynamicAnchor',
   '$dynamicRef',
@@ -75,6 +64,7 @@ const REF_SIBLING_NONCONSTRAINT_KEYS = new Set([
   '$comment',
   'title',
   'description',
+  'markdownDescription',
   '$vocabulary',
   'examples',
   'default',
@@ -87,9 +77,9 @@ const REF_SIBLING_NONCONSTRAINT_KEYS = new Set([
 export declare type CustomSchemaProvider = (uri: string) => Promise<string | string[]>;
 
 export enum MODIFICATION_ACTIONS {
-  'delete',
-  'add',
-  'deleteAll',
+  delete,
+  add,
+  deleteAll,
 }
 
 export interface SchemaAdditions {
@@ -118,15 +108,314 @@ interface SchemaStoreSchema {
   description: string;
   versions?: SchemaVersions;
 }
-export class YAMLSchemaService extends JSONSchemaService {
-  // To allow to use schemasById from super.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  [x: string]: any;
 
+interface SchemaCandidate {
+  uri: string;
+  prioritySource: string;
+}
+
+export interface IJSONSchemaService {
+  /**
+   * Clears all cached schema files
+   */
+  clearExternalSchemas(): void;
+
+  /**
+   * Registers contributed schemas
+   */
+  setSchemaContributions(schemaContributions: ISchemaContributions): void;
+
+  /**
+   * Registers an external schema
+   */
+  registerExternalSchema(
+    config: SchemaConfiguration | string,
+    filePatterns?: string[],
+    unresolvedSchemaContent?: JSONSchema
+  ): SchemaHandle;
+
+  /**
+   * Looks up the appropriate schema for the given URI
+   */
+  getSchemaForResource(resource: string, document?: JSONDocument): PromiseLike<ResolvedSchema | undefined>;
+
+  /**
+   * Looks up schema URIs for the given URI
+   */
+  getSchemaURIsForResource(resource: string, document?: JSONDocument): string[];
+
+  /**
+   * Returns all registered schema ids
+   */
+  getRegisteredSchemaIds(filter?: (scheme: string) => boolean): string[];
+}
+
+export interface SchemaAssociation {
+  pattern: string[];
+  uris: string[];
+  folderUri?: string;
+}
+
+export interface ISchemaContributions {
+  schemas?: { [id: string]: JSONSchema };
+  schemaAssociations?: SchemaAssociation[];
+}
+
+export interface ISchemaHandle {
+  /**
+   * The schema id
+   */
+  uri: string;
+
+  /**
+   * The schema from the file, with potential $ref references
+   */
+  getUnresolvedSchema(): PromiseLike<UnresolvedSchema>;
+
+  /**
+   * The schema from the file, with references resolved
+   */
+  getResolvedSchema(): PromiseLike<ResolvedSchema>;
+}
+
+export class FilePatternAssociation {
+  private readonly isMatch: (fileName: string) => boolean;
+  private readonly isNegMatch: ((fileName: string) => boolean) | null;
+
+  constructor(
+    pattern: string[],
+    private readonly folderUri: string | undefined,
+    public readonly uris: string[]
+  ) {
+    try {
+      const positivePatterns: string[] = [];
+      const negativePatterns: string[] = [];
+
+      for (const p of pattern) {
+        let patternString = p;
+        const isNegation = patternString.startsWith('!');
+        if (isNegation) {
+          patternString = patternString.substring(1);
+        }
+        // strip leading / and add **/ prefix
+        if (patternString[0] === PATH_SEP) {
+          patternString = patternString.substring(1);
+        }
+        if (patternString.length > 0) {
+          const processed = '**/' + patternString;
+          (isNegation ? negativePatterns : positivePatterns).push(processed);
+        }
+      }
+
+      this.isMatch = picomatch(positivePatterns, {
+        noglobstar: false,
+        dot: true,
+      });
+      this.isNegMatch = picomatch(negativePatterns, {
+        noglobstar: false,
+        dot: true,
+      });
+
+      if (folderUri) {
+        folderUri = normalizeResourceForMatching(folderUri);
+        if (!folderUri.endsWith(PATH_SEP)) {
+          folderUri = folderUri + PATH_SEP;
+        }
+        this.folderUri = folderUri;
+      }
+    } catch {
+      this.isMatch = () => false;
+      this.isNegMatch = () => false;
+      this.uris = [];
+    }
+  }
+
+  public matchesPattern(fileName: string): boolean {
+    if (this.folderUri && !fileName.startsWith(this.folderUri)) {
+      return false;
+    }
+    return this.isMatch(fileName) && !this.isNegMatch(fileName);
+  }
+
+  public getURIs(): string[] {
+    return this.uris;
+  }
+}
+
+export type SchemaDependencies = { [uri: string]: boolean };
+
+export interface SchemaHandleService {
+  readonly promise: PromiseConstructor;
+  loadSchema(url: string): PromiseLike<UnresolvedSchema>;
+  resolveSchemaContent(
+    schemaToResolve: UnresolvedSchema,
+    schemaURL: string,
+    dependencies: SchemaDependencies
+  ): PromiseLike<ResolvedSchema>;
+}
+
+/** How long a failed schema load is remembered, in milliseconds. */
+export const FAILED_SCHEMA_CACHE_MS = 5000;
+
+export class SchemaHandle implements ISchemaHandle {
+  public readonly uri: string;
+  public dependencies: SchemaDependencies;
+  public anchors: Map<string, JSONSchema> | undefined;
+  private resolvedSchema: PromiseLike<ResolvedSchema> | undefined;
+  private unresolvedSchema: PromiseLike<UnresolvedSchema> | undefined;
+  /** When the cached load failed, or undefined if it succeeded or has not been attempted. */
+  private failedAt: number | undefined;
+  private readonly service: SchemaHandleService;
+
+  constructor(service: SchemaHandleService, uri: string, unresolvedSchemaContent?: JSONSchema) {
+    this.service = service;
+    this.uri = uri;
+    this.dependencies = {};
+    this.anchors = undefined;
+    if (unresolvedSchemaContent) {
+      this.unresolvedSchema = this.service.promise.resolve(new UnresolvedSchema(unresolvedSchemaContent));
+    }
+  }
+
+  /**
+   * Whether a previously cached failure has been held long enough that the schema is worth requesting again.
+   * @returns true when the cached failure has expired
+   */
+  private isFailureExpired(): boolean {
+    return this.failedAt !== undefined && Date.now() - this.failedAt >= FAILED_SCHEMA_CACHE_MS;
+  }
+
+  public getUnresolvedSchema(): PromiseLike<UnresolvedSchema> {
+    if (this.unresolvedSchema && this.isFailureExpired()) {
+      this.resolvedSchema = undefined;
+      this.unresolvedSchema = undefined;
+      this.failedAt = undefined;
+    }
+
+    if (!this.unresolvedSchema) {
+      this.unresolvedSchema = this.service.loadSchema(this.uri).then((unresolved) => {
+        this.failedAt = unresolved.errors?.length ? Date.now() : undefined;
+        return unresolved;
+      });
+    }
+    return this.unresolvedSchema;
+  }
+
+  public getResolvedSchema(): PromiseLike<ResolvedSchema> {
+    const unresolvedSchema = this.getUnresolvedSchema();
+    if (!this.resolvedSchema) {
+      this.resolvedSchema = unresolvedSchema.then((unresolved) =>
+        this.service.resolveSchemaContent(unresolved, this.uri, this.dependencies)
+      );
+    }
+    return this.resolvedSchema;
+  }
+
+  public clearSchema(): boolean {
+    const hasChanges = !!this.unresolvedSchema;
+    this.resolvedSchema = undefined;
+    this.unresolvedSchema = undefined;
+    this.failedAt = undefined;
+    this.dependencies = {};
+    this.anchors = undefined;
+    return hasChanges;
+  }
+}
+
+export class UnresolvedSchema {
+  public readonly schema: JSONSchema;
+  public readonly errors: SchemaDiagnostic[];
+  public uri?: string;
+
+  constructor(schema: JSONSchema, errors: SchemaDiagnostic[] = []) {
+    this.schema = schema;
+    this.errors = errors;
+  }
+}
+
+export type SchemaDiagnostic = {
+  readonly message: string;
+  readonly code: ErrorCode;
+  relatedInformation?: DiagnosticRelatedInformation[];
+};
+
+function toDiagnostic(message: string, code: ErrorCode, relatedURL?: string): SchemaDiagnostic {
+  const relatedInformation: DiagnosticRelatedInformation[] | undefined = relatedURL
+    ? [
+        {
+          location: { uri: relatedURL, range: Range.create(0, 0, 0, 0) },
+          message,
+        },
+      ]
+    : undefined;
+  return { message, code, relatedInformation };
+}
+
+export class ResolvedSchema {
+  public readonly schema: JSONSchema;
+  public readonly errors: SchemaDiagnostic[];
+  public readonly warnings: SchemaDiagnostic[];
+  public readonly schemaDraft: SchemaDraft | undefined;
+
+  constructor(schema: JSONSchema, errors: SchemaDiagnostic[] = [], warnings: SchemaDiagnostic[] = [], schemaDraft?: SchemaDraft) {
+    this.schema = schema;
+    this.errors = errors;
+    this.warnings = warnings;
+    this.schemaDraft = schemaDraft;
+  }
+
+  public getSection(path: string[]): JSONSchema | undefined {
+    const schemaRef = this.getSectionRecursive(path, this.schema);
+    if (schemaRef) {
+      return asSchema(schemaRef);
+    }
+    return undefined;
+  }
+
+  private getSectionRecursive(path: string[], schema: JSONSchemaRef): JSONSchemaRef | undefined {
+    if (!schema || typeof schema === 'boolean' || path.length === 0) {
+      return schema;
+    }
+    const next = path.shift()!;
+
+    if (schema.properties && typeof schema.properties[next]) {
+      return this.getSectionRecursive(path, schema.properties[next]);
+    } else if (schema.patternProperties) {
+      for (const pattern of Object.keys(schema.patternProperties)) {
+        const regex = Strings.extendedRegExp(pattern);
+        if (regex?.test(next)) {
+          return this.getSectionRecursive(path, schema.patternProperties[pattern]);
+        }
+      }
+    } else if (typeof schema.additionalProperties === 'object') {
+      return this.getSectionRecursive(path, schema.additionalProperties);
+    } else if (next.match('[0-9]+')) {
+      if (Array.isArray(schema.items)) {
+        const index = parseInt(next, 10);
+        if (!isNaN(index) && schema.items[index]) {
+          return this.getSectionRecursive(path, schema.items[index]);
+        }
+      } else if (schema.items) {
+        return this.getSectionRecursive(path, schema.items);
+      }
+    }
+
+    return undefined;
+  }
+}
+
+export class YAMLSchemaService implements IJSONSchemaService {
+  private contributionSchemas: { [id: string]: SchemaHandle };
+  private contributionAssociations: FilePatternAssociation[];
+  private schemasById: { [id: string]: SchemaHandle };
+  private filePatternAssociations: FilePatternAssociation[];
+  private registeredSchemasIds: { [id: string]: boolean };
+  private contextService: WorkspaceContextService | undefined;
+  private callOnDispose: (() => void)[];
+  private requestService: SchemaRequestService | undefined;
+  private promiseConstructor: PromiseConstructor;
+  private cachedSchemaForResource: { resource: string; resolvedSchema: PromiseLike<ResolvedSchema | undefined> } | undefined;
   private customSchemaProvider: CustomSchemaProvider | undefined;
-  private filePatternAssociations: JSONSchemaService.FilePatternAssociation[];
-  private contextService: WorkspaceContextService;
-  private requestService: SchemaRequestService;
   private yamlSettings: SettingsState;
   public schemaPriorityMapping: Map<string, Set<SchemaPriority>>;
 
@@ -138,9 +427,16 @@ export class YAMLSchemaService extends JSONSchemaService {
     promiseConstructor?: PromiseConstructor,
     yamlSettings?: SettingsState
   ) {
-    super(requestService, contextService, promiseConstructor);
-    this.customSchemaProvider = undefined;
+    this.contextService = contextService;
     this.requestService = requestService;
+    this.promiseConstructor = promiseConstructor || Promise;
+    this.callOnDispose = [];
+    this.contributionSchemas = {};
+    this.contributionAssociations = [];
+    this.schemasById = {};
+    this.filePatternAssociations = [];
+    this.registeredSchemasIds = {};
+    this.customSchemaProvider = undefined;
     this.schemaPriorityMapping = new Map();
     this.yamlSettings = yamlSettings;
   }
@@ -154,7 +450,7 @@ export class YAMLSchemaService extends JSONSchemaService {
     const schemaUris = new Set<string>();
     for (const filePattern of this.filePatternAssociations) {
       const schemaUri = filePattern.uris[0];
-      if (schemaUris.has(schemaUri)) {
+      if (schemaUri === EMPTY_SCHEMA_URL || schemaUris.has(schemaUri)) {
         continue;
       }
       schemaUris.add(schemaUri);
@@ -198,25 +494,170 @@ export class YAMLSchemaService extends JSONSchemaService {
     return Object.values(map);
   }
 
+  private resolveSchemaRef(resource: string, schemaRef: string): string {
+    if (!schemaRef.startsWith('file:') && !schemaRef.startsWith('http')) {
+      // If path contains a fragment and it is left intact, "#" will be
+      // considered part of the filename and converted to "%23" by
+      // path.resolve() -> take it out and add back after path.resolve
+      let appendix = '';
+      if (schemaRef.indexOf('#') > 0) {
+        const segments = schemaRef.split('#', 2);
+        schemaRef = segments[0];
+        appendix = segments[1];
+      }
+      if (!path.isAbsolute(schemaRef)) {
+        const resUri = URI.parse(resource);
+        schemaRef = URI.file(path.resolve(path.parse(resUri.fsPath).dir, schemaRef)).toString(true);
+      } else {
+        schemaRef = URI.file(schemaRef).toString(true);
+      }
+      if (appendix.length > 0) {
+        schemaRef += '#' + appendix;
+      }
+    }
+    return schemaRef;
+  }
+
+  private resolveModelineSchema(resource: string, doc: JSONDocument): string | undefined {
+    const schemaFromModeline = getSchemaFromModeline(doc);
+    if (schemaFromModeline !== undefined) {
+      if (schemaFromModeline.trim().toLowerCase() === 'none') {
+        return 'none';
+      }
+      return this.resolveSchemaRef(resource, schemaFromModeline);
+    }
+  }
+
+  private resolveDollarSchema(resource: string, doc: JSONDocument): string | undefined {
+    const dollarSchema = getDollarSchema(doc);
+    if (dollarSchema !== undefined) {
+      return this.resolveSchemaRef(resource, dollarSchema);
+    }
+  }
+
+  private async getSchemaCandidatesForResource(resource: string, doc: JSONDocument): Promise<SchemaCandidate[]> {
+    const seen = new Set<string>();
+    const candidates: SchemaCandidate[] = [];
+    for (const entry of this.filePatternAssociations) {
+      if (entry.matchesPattern(resource)) {
+        for (const schemaId of entry.getURIs()) {
+          if (!seen.has(schemaId)) {
+            let schemaUri = schemaId;
+            if (this.yamlSettings?.kubernetesCRDStoreEnabled && isKubernetes(schemaId)) {
+              const kubernetesSchema = await this.getResolvedSchema(schemaId);
+              if (kubernetesSchema) {
+                schemaUri =
+                  autoDetectKubernetesSchema(
+                    doc,
+                    kubernetesSchema,
+                    schemaId,
+                    this.yamlSettings.kubernetesCRDStoreUrl ?? CRD_CATALOG_URL
+                  ) ?? schemaId;
+              }
+            }
+            candidates.push({ uri: schemaUri, prioritySource: schemaId });
+            seen.add(schemaId);
+          }
+        }
+      }
+    }
+    return candidates;
+  }
+
+  private async getSchemaIdsForResource(resource: string, doc: JSONDocument): Promise<string[]> {
+    const modelineSchema = this.resolveModelineSchema(resource, doc);
+    if (modelineSchema) {
+      if (modelineSchema === 'none') {
+        return [];
+      }
+      return [modelineSchema];
+    }
+
+    const dollarSchema = this.resolveDollarSchema(resource, doc);
+    if (dollarSchema) {
+      return [dollarSchema];
+    }
+
+    if (this.customSchemaProvider) {
+      try {
+        const schemaUri = await this.customSchemaProvider(resource);
+        if (Array.isArray(schemaUri)) {
+          if (schemaUri.length > 0) {
+            return schemaUri;
+          }
+        } else if (schemaUri) {
+          return [schemaUri];
+        }
+      } catch {
+        // Fall back to configured schemas
+      }
+    }
+
+    const candidates = await this.getSchemaCandidatesForResource(resource, doc);
+    return this.highestPrioritySchemas(candidates);
+  }
+
+  public async getSchemaDescriptionsForResource(resource: string, doc: JSONDocument): Promise<JSONSchemaDescription[]> {
+    const schemaIds = await this.getSchemaIdsForResource(resource, doc);
+    const result: JSONSchemaDescription[] = [];
+
+    for (const schemaId of schemaIds) {
+      if (schemaId === EMPTY_SCHEMA_URL) {
+        continue;
+      }
+
+      const metadata = this.schemaUriToNameAndDescription.get(schemaId);
+      let schema: JSONSchema | undefined;
+      if (!metadata) {
+        try {
+          const unresolvedSchema = await this.loadSchema(schemaId);
+          if (unresolvedSchema.schema && typeof unresolvedSchema.schema === 'object') {
+            schema = unresolvedSchema.schema;
+          }
+        } catch {
+          // Keep the schema URI visible even when its content cannot be loaded.
+        }
+      }
+
+      result.push({
+        uri: schemaId,
+        name: metadata?.name ?? schema?.title,
+        description: metadata?.description ?? schema?.description,
+        versions: metadata?.versions ?? schema?.versions,
+      });
+    }
+
+    return result;
+  }
+
   async resolveSchemaContent(
     schemaToResolve: UnresolvedSchema,
     schemaURL: string,
     dependencies: SchemaDependencies
   ): Promise<ResolvedSchema> {
-    const resolveErrors: string[] = schemaToResolve.errors.slice(0);
+    const resolveErrors: SchemaDiagnostic[] = schemaToResolve.errors.slice(0);
     const loc = toDisplayString(schemaURL);
 
     const raw: unknown = schemaToResolve.schema;
     if (raw === null || Array.isArray(raw) || (typeof raw !== 'object' && typeof raw !== 'boolean')) {
       const got = raw === null ? 'null' : Array.isArray(raw) ? 'array' : typeof raw;
       resolveErrors.push(
-        l10n.t("Schema '{0}' is not valid: {1}", loc, `expected a JSON Schema object or boolean, got "${got}".`)
+        toDiagnostic(
+          l10n.t("Schema '{0}' is not valid: {1}", loc, `expected a JSON Schema object or boolean, got "${got}".`),
+          ErrorCode.SchemaResolveError,
+          schemaURL
+        )
       );
       return new ResolvedSchema({}, resolveErrors);
     }
 
+    const _setSourceUri = (node: JSONSchema, sourceUri: string | undefined): void => {
+      if (!node || typeof node !== 'object' || !sourceUri) return;
+      node._sourceUri = sourceUri;
+    };
+
     const _cloneSchema = (
-      value: unknown,
+      value: JSONSchema,
       seen: Map<object, unknown>,
       stopCondition?: (val: unknown, seenSize: number) => unknown | undefined
     ): unknown => {
@@ -242,11 +683,12 @@ export class YAMLSchemaService extends JSONSchemaService {
       }
 
       // clone objects
-      const result = {};
+      const result: JSONSchema = {};
       seen.set(value, result);
       for (const prop in value) {
         result[prop] = _cloneSchema(value[prop], seen, stopCondition);
       }
+      _setSourceUri(result, value._sourceUri);
       return result;
     };
 
@@ -256,17 +698,23 @@ export class YAMLSchemaService extends JSONSchemaService {
      * ----------------------------
      */
     const _loadSchema = this.loadSchema.bind(this);
+    const _resolveMetaSchema = (uri: string): PromiseLike<ResolvedSchema> => this.getOrAddSchemaHandle(uri).getResolvedSchema();
     async function _metaValidateSchemaNode(node: JSONSchema, hasNestedSchema: boolean): Promise<void> {
       if (!node || typeof node !== 'object') return;
-      const dialect = await pickSchemaDialect(node.$schema, _loadSchema);
-      dialect && (node._dialect = dialect);
+      const schemaDraft = await pickSchemaDraft(node.$schema, _loadSchema);
+      if (schemaDraft) {
+        node._schemaDraft = schemaDraft;
+      }
 
-      const validator = pickMetaValidator(dialect);
-      if (!validator) return;
+      // Return only after setting _schemaDraft above: the validators need it for draft-specific keyword semantics.
+      // Skip the bundled meta-schemas themselves, including copies inlined through $ref: each declares itself as its
+      // $schema, so validating one would wait on its own unresolved handle, and they are cyclic once resolved.
+      const metaSchemaUri = metaSchemaUris.get(schemaDraft);
+      if (!metaSchemaUri || isBundledMetaSchema(node)) return;
 
       let toValidate = node;
       if (hasNestedSchema) {
-        // clone for meta-validation: stop at dialect boundaries abd replace with {}
+        // clone for meta-validation: stop at dialect boundaries and replace with {}
         const stopAtDialectBoundary = (val: JSONSchema, seenSize: number): JSONSchema | undefined => {
           if (seenSize !== 0 && val && typeof val === 'object' && val.$schema) return {};
           return undefined;
@@ -274,12 +722,28 @@ export class YAMLSchemaService extends JSONSchemaService {
         toValidate = _cloneSchema(node, new Map(), stopAtDialectBoundary) as JSONSchema;
       }
 
-      if (!validator(toValidate)) {
-        const errs: string[] = [];
-        for (const err of validator.errors as DefinedError[]) {
-          errs.push(`${err.instancePath} : ${err.message}`);
-        }
-        resolveErrors.push(l10n.t("Schema '{0}' is not valid: {1}", loc, `\n${errs.join('\n')}`));
+      const metaSchema = await _resolveMetaSchema(metaSchemaUri);
+      if (metaSchema.errors.length) {
+        console.warn(l10n.t("Schema '{0}' could not be fully validated: {1}", loc, metaSchema.errors[0].message));
+        return;
+      }
+
+      let errors: string[];
+      try {
+        errors = validateAgainstMetaSchema(toValidate, metaSchema.schema, schemaURL);
+      } catch (e) {
+        // A cyclic schema (recursive YAML aliases) cannot be serialized for validation.
+        console.warn(l10n.t("Schema '{0}' could not be fully validated: {1}", loc, e.message));
+        return;
+      }
+      if (errors.length) {
+        resolveErrors.push(
+          toDiagnostic(
+            l10n.t("Schema '{0}' is not valid: {1}", loc, `\n${errors.join('\n')}`),
+            ErrorCode.SchemaResolveError,
+            schemaURL
+          )
+        );
       }
     }
 
@@ -301,6 +765,14 @@ export class YAMLSchemaService extends JSONSchemaService {
     type PlainNameFragmentMap = Map<string, FragmentEntry>;
     type ResourceIndex = { root?: JSONSchema; fragments: PlainNameFragmentMap };
     const resourceIndexByUri = new Map<string, ResourceIndex>();
+    const lookupRoots = new WeakMap<JSONSchema, JSONSchema>();
+
+    // Preserve root keys before $ref processing removes or rewrites siblings
+    const _preserveLookupRoot = (root: JSONSchema): void => {
+      if (root && typeof root === 'object' && !lookupRoots.has(root)) {
+        lookupRoots.set(root, { ...root });
+      }
+    };
 
     const _getResourceIndex = (resourceUri: string): ResourceIndex => {
       let entry = resourceIndexByUri.get(resourceUri);
@@ -309,6 +781,14 @@ export class YAMLSchemaService extends JSONSchemaService {
         resourceIndexByUri.set(resourceUri, entry);
       }
       return entry;
+    };
+
+    const _registerResourceRoot = (resourceUri: string, root: JSONSchema): void => {
+      const entry = _getResourceIndex(resourceUri);
+      if (entry.root) return;
+
+      entry.root = root;
+      _preserveLookupRoot(root);
     };
 
     /**
@@ -330,7 +810,7 @@ export class YAMLSchemaService extends JSONSchemaService {
         if (!entryItem.dynamic) continue;
 
         const current = result?.get(name) ?? [];
-        if (current.some((existing) => existing._baseUrl === resourceUri)) continue;
+        if (current.some((existing) => existing._baseUri === resourceUri)) continue;
 
         // clone map on first modification
         if (result === scope) result = scope ? new Map(scope) : new Map<string, JSONSchema[]>();
@@ -342,29 +822,15 @@ export class YAMLSchemaService extends JSONSchemaService {
     // resolve relative URI against base URI
     // e.g. resolve "./foo.json" against "http://example.com/bar.json" => "http://example.com/foo.json"
     const _resolveAgainstBase = (baseUri: string, ref: string): string => {
+      // References inside the bundled meta-schemas (e.g. "meta/core") stay within json-schema.org, whatever the client resolver does
+      if (bundledMetaSchemas.has(normalizeSchemaDraftUri(baseUri))) return new URL(ref, baseUri).toString();
       if (this.contextService) return this.contextService.resolveRelativePath(ref, baseUri);
-      return this.normalizeId(ref);
-    };
-
-    const _preferLocalBaseForRemoteId = async (currentBase: string, id: string): Promise<string> => {
-      try {
-        const currentBaseUri = URI.parse(currentBase);
-        const idUri = URI.parse(id);
-        const localFileName = path.posix.basename(idUri.path);
-        const localDir = path.posix.dirname(currentBaseUri.path);
-        const localPath = path.posix.join(localDir, localFileName);
-        const localUriStr = currentBaseUri.with({ path: localPath, query: idUri.query, fragment: idUri.fragment }).toString();
-        if (localUriStr === currentBase) return localUriStr;
-        const content = await this.requestService(localUriStr);
-        return content ? localUriStr : _resolveAgainstBase(currentBase, id);
-      } catch {
-        return _resolveAgainstBase(currentBase, id);
-      }
+      return normalizeId(ref);
     };
 
     const _indexSchemaResources = async (root: JSONSchema, initialBaseUri: string): Promise<void> => {
-      type WorkItem = { node: JSONSchema; baseUri: string };
-      const preOrderStack: WorkItem[] = [{ node: root, baseUri: initialBaseUri }];
+      type WorkItem = { node: JSONSchema; baseUri: string; sourceUri: string };
+      const preOrderStack: WorkItem[] = [{ node: root, baseUri: initialBaseUri, sourceUri: initialBaseUri }];
       const postOrderStack: JSONSchema[] = [];
       const childListByNode = new WeakMap<JSONSchema, JSONSchema[]>();
 
@@ -378,31 +844,31 @@ export class YAMLSchemaService extends JSONSchemaService {
         seen.add(node);
 
         let baseUri = current.baseUri;
+        _setSourceUri(node, current.sourceUri);
         const id = node.$id || node.id;
         if (id) {
-          const preferredBaseUri = await _preferLocalBaseForRemoteId(baseUri, id);
-          node._baseUrl = preferredBaseUri;
-          const hashIndex = preferredBaseUri.indexOf('#');
-          if (hashIndex !== -1 && hashIndex < preferredBaseUri.length - 1) {
+          const resolvedBaseUri = _resolveAgainstBase(baseUri, id);
+          node._baseUri = resolvedBaseUri;
+          const hashIndex = resolvedBaseUri.indexOf('#');
+          if (hashIndex !== -1 && hashIndex < resolvedBaseUri.length - 1) {
             // Draft-07 and earlier: $id with fragment defines a plain-name anchor scoped to the resolved base
-            const frag = preferredBaseUri.slice(hashIndex + 1);
+            const frag = resolvedBaseUri.slice(hashIndex + 1);
             _getResourceIndex(baseUri).fragments.set(frag, { node });
           } else {
             // $id without fragment creates a new embedded resource scope
-            baseUri = preferredBaseUri;
-            const entry = _getResourceIndex(preferredBaseUri);
-            if (!entry.root) {
-              entry.root = node;
-            }
+            baseUri = resolvedBaseUri;
+            _registerResourceRoot(resolvedBaseUri, node);
           }
         }
+        // keep the retrieval URI usable even when $id changes the base URI
+        if (node === root) _registerResourceRoot(initialBaseUri, node);
         // Draft 2019-09+: $anchor keyword
         if (node.$anchor) {
           _getResourceIndex(baseUri).fragments.set(node.$anchor, { node });
         }
         // Draft 2020-12+: $dynamicAnchor keyword
         if (node.$dynamicAnchor) {
-          node._baseUrl = baseUri;
+          node._baseUri = baseUri;
           _getResourceIndex(baseUri).fragments.set(node.$dynamicAnchor, { node, dynamic: true });
         }
 
@@ -413,7 +879,7 @@ export class YAMLSchemaService extends JSONSchemaService {
         this.collectSchemaNodes(
           (entry) => {
             children.push(entry);
-            preOrderStack.push({ node: entry, baseUri });
+            preOrderStack.push({ node: entry, baseUri, sourceUri: current.sourceUri });
           },
           node.not,
           node.if,
@@ -465,12 +931,12 @@ export class YAMLSchemaService extends JSONSchemaService {
       }
 
       // JSON pointer style
-      if (refPath[0] === '/') {
-        let current = schemaRoot;
-        const parts = refPath.substr(1).split('/');
+      if (refPath[0] === PATH_SEP) {
+        let current = lookupRoots.get(schemaRoot) ?? schemaRoot;
+        const parts = refPath.substring(1).split(PATH_SEP);
         for (const part of parts) {
           // in JSON Pointer: ~ must be escaped as ~0, / must be escaped as ~1
-          current = current?.[part.replace(/~1/g, '/').replace(/~0/g, '~')];
+          current = current?.[part.replace(/~1/g, PATH_SEP).replace(/~0/g, '~')];
           if (current === null) return undefined;
         }
         return current as JSONSchema;
@@ -493,32 +959,70 @@ export class YAMLSchemaService extends JSONSchemaService {
             target[key] = source[key];
           }
         }
+        _setSourceUri(target, source._sourceUri);
         return;
       } else {
-        resolveErrors.push(l10n.t("$ref '{0}' in '{1}' cannot be resolved.", refPath, sourceURI));
+        resolveErrors.push(
+          toDiagnostic(
+            l10n.t("$ref '{0}' in '{1}' cannot be resolved.", refPath, sourceURI),
+            ErrorCode.SchemaResolveError,
+            sourceURI
+          )
+        );
       }
     };
 
-    const _resolveRefUri = (parentSchemaURL: string, refUri: string): string => {
-      const resolvedAgainstParent = _resolveAgainstBase(parentSchemaURL, refUri);
-      if (!refUri.startsWith('/')) return resolvedAgainstParent;
+    const _isHttpUri = (uri: string): boolean => /^https?:\/\//i.test(uri);
+
+    const _getRemoteParentBaseUri = (parentSchemaURL: string): string | undefined => {
+      if (_isHttpUri(parentSchemaURL)) {
+        return parentSchemaURL;
+      }
       const parentResource = resourceIndexByUri.get(parentSchemaURL)?.root;
       const parentResourceId = parentResource?.$id || parentResource?.id;
+      if (!parentResourceId) return undefined;
       const resolvedParentId = _resolveAgainstBase(parentSchemaURL, parentResourceId);
-      if (!resolvedParentId.startsWith('http://') && !resolvedParentId.startsWith('https://')) return resolvedAgainstParent;
+      return _isHttpUri(resolvedParentId) ? resolvedParentId : undefined;
+    };
+
+    const _getRemoteDirectory = (pathname: string): string => pathname.slice(0, pathname.lastIndexOf(PATH_SEP) + 1);
+
+    const _resolveRefUri = (parentSchemaURL: string, refUri: string): string => {
+      const resolvedAgainstParent = _resolveAgainstBase(parentSchemaURL, refUri);
+      if (!refUri.startsWith(PATH_SEP)) return resolvedAgainstParent;
+      const resolvedParentId = _getRemoteParentBaseUri(parentSchemaURL);
+      if (!resolvedParentId) return resolvedAgainstParent;
 
       return _resolveAgainstBase(resolvedParentId, refUri);
     };
 
-    const _resolveLocalSiblingFromRemoteUri = (parentSchemaURL: string, resolvedRefUri: string): string | undefined => {
+    const _resolveLocalSiblingFromRemoteUri = (
+      parentSchemaSourceUri: string,
+      parentSchemaURL: string,
+      refUri: string,
+      resolvedRefUri: string
+    ): string | undefined => {
       try {
-        const parentUri = URI.parse(parentSchemaURL);
+        const parentUri = URI.parse(parentSchemaSourceUri);
         const targetUri = URI.parse(resolvedRefUri);
         if (parentUri.scheme !== 'file') return undefined;
-        if (targetUri.scheme !== 'http' && targetUri.scheme !== 'https') return undefined;
+        if (!_isHttpUri(resolvedRefUri)) return undefined;
+
+        const remoteParentBaseUri = _getRemoteParentBaseUri(parentSchemaURL);
+        if (!remoteParentBaseUri) return undefined;
+
+        const remoteParentUrl = new URL(remoteParentBaseUri);
+        const targetUrl = new URL(resolvedRefUri);
+        if (remoteParentUrl.origin !== targetUrl.origin) return undefined;
+        if (targetUrl.pathname.endsWith(PATH_SEP)) return undefined;
+        if (_getRemoteDirectory(remoteParentUrl.pathname) !== _getRemoteDirectory(targetUrl.pathname)) return undefined;
 
         const localFileName = path.posix.basename(targetUri.path);
         if (!localFileName) return undefined;
+
+        const hasRemoteHost = _isHttpUri(refUri) || refUri.startsWith('//');
+        if (hasRemoteHost && localFileName === path.posix.basename(parentUri.path)) return undefined;
+
         const localDir = path.posix.dirname(parentUri.path);
         const localPath = path.posix.join(localDir, localFileName);
         return parentUri.with({ path: localPath, query: targetUri.query, fragment: targetUri.fragment }).toString();
@@ -532,6 +1036,7 @@ export class YAMLSchemaService extends JSONSchemaService {
       uri: string,
       linkPath: string,
       parentSchemaURL: string,
+      parentSchemaSourceUri: string,
       parentSchemaDependencies: SchemaDependencies,
       resolutionStack: Set<string>,
       recursiveAnchorBase: string,
@@ -552,7 +1057,7 @@ export class YAMLSchemaService extends JSONSchemaService {
       ): Promise<any> => {
         parentSchemaDependencies[schemaUri] = true;
         _merge(node, schemaRoot, schemaUri, linkPath, !!inheritedDynamicScope || !!recursiveAnchorBase);
-        if (!recursiveAnchorBase || !node._baseUrl) node._baseUrl = schemaUri;
+        if (!recursiveAnchorBase || !node._baseUri) node._baseUri = schemaUri;
         node.url = schemaUri;
 
         const nextStack = new Set(resolutionStack);
@@ -569,7 +1074,7 @@ export class YAMLSchemaService extends JSONSchemaService {
         );
       };
 
-      const _resolveByUri = (targetUris: string[], index = 0): Promise<unknown> => {
+      const _resolveByUri = async (targetUris: string[], index = 0): Promise<unknown> => {
         const targetUri = targetUris[index];
 
         const embeddedSchema = resourceIndexByUri.get(targetUri)?.root;
@@ -588,36 +1093,42 @@ export class YAMLSchemaService extends JSONSchemaService {
         }
 
         const referencedHandle = this.getOrAddSchemaHandle(targetUri);
-        return referencedHandle.getUnresolvedSchema().then(async (unresolvedSchema) => {
-          if (
-            unresolvedSchema.errors?.some((error) => error.toLowerCase().includes('unable to load schema from')) &&
-            index + 1 < targetUris.length
-          ) {
-            return _resolveByUri(targetUris, index + 1);
-          }
-
-          if (unresolvedSchema.errors.length) {
-            const loc = linkPath ? targetUri + '#' + linkPath : targetUri;
-            resolveErrors.push(l10n.t("Problems loading reference '{0}': {1}", loc, unresolvedSchema.errors[0]));
-          }
-          // index resources for the newly loaded schema
-          await _indexSchemaResources(unresolvedSchema.schema, targetUri);
-          return _attachResolvedSchema(
-            node,
-            unresolvedSchema.schema,
-            targetUri,
-            linkPath,
-            parentSchemaDependencies,
-            referencedHandle.dependencies,
-            resolutionStack,
-            recursiveAnchorBase,
-            inheritedDynamicScope
+        const unresolvedSchema = await Promise.resolve(referencedHandle.getUnresolvedSchema());
+        if (
+          unresolvedSchema.errors?.some((error) => error.message.toLowerCase().includes('unable to load schema from')) &&
+          index + 1 < targetUris.length
+        ) {
+          return _resolveByUri(targetUris, index + 1);
+        }
+        if (unresolvedSchema.errors.length) {
+          const schemaError = unresolvedSchema.errors[0];
+          const loc = linkPath ? targetUri + '#' + linkPath : targetUri;
+          resolveErrors.push(
+            toDiagnostic(l10n.t("Problems loading reference '{0}': {1}", loc, schemaError.message), schemaError.code, targetUri)
           );
-        });
+        }
+        // index resources for the newly loaded schema
+        await _indexSchemaResources(unresolvedSchema.schema, targetUri);
+        return await _attachResolvedSchema(
+          node,
+          unresolvedSchema.schema,
+          targetUri,
+          linkPath,
+          parentSchemaDependencies,
+          referencedHandle.dependencies,
+          resolutionStack,
+          recursiveAnchorBase,
+          inheritedDynamicScope
+        );
       };
 
       const resolvedUri = _resolveRefUri(parentSchemaURL, uri);
-      const localSiblingUri = _resolveLocalSiblingFromRemoteUri(parentSchemaURL, resolvedUri);
+      const embeddedTarget = resourceIndexByUri.get(resolvedUri)?.root;
+      // The bundle is authoritative for the meta-schemas, so don't look for a local copy first
+      const localSiblingUri =
+        embeddedTarget || bundledMetaSchemas.has(normalizeSchemaDraftUri(resolvedUri))
+          ? undefined
+          : _resolveLocalSiblingFromRemoteUri(parentSchemaSourceUri, parentSchemaURL, node._$ref ?? uri, resolvedUri);
       const targetUris = localSiblingUri && localSiblingUri !== resolvedUri ? [localSiblingUri, resolvedUri] : [resolvedUri];
       return _resolveByUri(targetUris);
     };
@@ -639,14 +1150,24 @@ export class YAMLSchemaService extends JSONSchemaService {
       // track nodes with their base URL for $id resolution
       type WalkItem = {
         node: JSONSchema;
-        baseURL?: string;
-        dialect?: SchemaDialect;
+        baseUri?: string;
+        sourceUri?: string;
+        schemaDraft?: SchemaDraft;
         recursiveAnchorBase?: string;
         inheritedDynamicScope?: Map<string, JSONSchema[]>;
         siblingRefCycleKeys?: Set<string>;
       };
-      const toWalk: WalkItem[] = [{ node, baseURL: parentSchemaURL, recursiveAnchorBase, inheritedDynamicScope }];
+      const toWalk: WalkItem[] = [
+        {
+          node,
+          baseUri: parentSchemaURL,
+          sourceUri: node._sourceUri ?? parentSchemaURL,
+          recursiveAnchorBase,
+          inheritedDynamicScope,
+        },
+      ];
       const seen = new WeakSet<JSONSchema>(); // prevents re-walking the same schema object graph
+      _preserveLookupRoot(parentSchema);
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const openPromises: Promise<any>[] = [];
@@ -654,17 +1175,24 @@ export class YAMLSchemaService extends JSONSchemaService {
       // handle $ref with siblings based on dialect
       const _handleRef = (
         next: JSONSchema,
-        nodeBaseURL: string,
-        nodeDialect: SchemaDialect,
+        nodeBaseUri: string,
+        nodeSourceUri: string,
+        nodeSchemaDraft: SchemaDraft,
         recursiveAnchorBase?: string,
         inheritedDynamicScope?: Map<string, JSONSchema[]>,
         siblingRefCycleKeys?: Set<string>
       ): void => {
-        const currentDynamicScope = _addResourceDynamicAnchors(inheritedDynamicScope, nodeBaseURL);
+        const currentDynamicScope = _addResourceDynamicAnchors(inheritedDynamicScope, nodeBaseUri);
 
         this.collectSchemaNodes(
           (entry) =>
-            toWalk.push({ node: entry, baseURL: nodeBaseURL, recursiveAnchorBase, inheritedDynamicScope: currentDynamicScope }),
+            toWalk.push({
+              node: entry,
+              baseUri: nodeBaseUri,
+              sourceUri: nodeSourceUri,
+              recursiveAnchorBase,
+              inheritedDynamicScope: currentDynamicScope,
+            }),
           this.schemaMapValues(next.definitions || next.$defs)
         );
 
@@ -713,11 +1241,10 @@ export class YAMLSchemaService extends JSONSchemaService {
 
         const _mergeIfResourceAlreadyInResolutionStack = (ref: string, resolvedResource: string, frag: string): boolean => {
           if (!resolutionStack.has(resolvedResource)) return false;
+          const source = resourceIndexByUri.get(resolvedResource)?.root;
+          if (!source || typeof source !== 'object') return false;
           if (!seenRefs.has(ref)) {
-            const source = resourceIndexByUri.get(resolvedResource)?.root;
-            if (source && typeof source === 'object') {
-              _merge(next, source, resolvedResource, frag, !!recursiveAnchorBase);
-            }
+            _merge(next, source, resolvedResource, frag, !!recursiveAnchorBase);
             seenRefs.add(ref);
           }
           return true;
@@ -735,11 +1262,11 @@ export class YAMLSchemaService extends JSONSchemaService {
           const segments = ref.split('#', 2);
           const baseUri = segments[0];
           const frag = segments.length > 1 ? segments[1] : '';
-          const resolvedRefKey = `${baseUri ? _resolveAgainstBase(nodeBaseURL, baseUri) : nodeBaseURL}#${frag}`;
+          const resolvedRefKey = `${baseUri ? _resolveAgainstBase(nodeBaseUri, baseUri) : nodeBaseUri}#${frag}`;
 
           if (_hasRefSiblings(next)) {
             // Draft-07 and earlier: ignore siblings
-            if (nodeDialect === SchemaDialect.draft04 || nodeDialect === SchemaDialect.draft07) {
+            if (nodeSchemaDraft === SchemaDraft.v4 || nodeSchemaDraft === SchemaDraft.v7) {
               _stripRefSiblings(next);
             } else {
               if (siblingRefCycleKeys?.has(resolvedRefKey)) break;
@@ -757,7 +1284,8 @@ export class YAMLSchemaService extends JSONSchemaService {
                     }
                     toWalk.push({
                       node: entry as JSONSchema,
-                      baseURL: nodeBaseURL,
+                      baseUri: nodeBaseUri,
+                      sourceUri: nodeSourceUri,
                       recursiveAnchorBase,
                       inheritedDynamicScope: currentDynamicScope,
                       siblingRefCycleKeys: nextSiblingRefCycleKeys,
@@ -775,11 +1303,11 @@ export class YAMLSchemaService extends JSONSchemaService {
 
           // Draft-2019+: $recursiveRef
           if (isRecursiveRef && (ref === '#' || ref === '')) {
-            const targetRoot = resourceIndexByUri.get(nodeBaseURL)?.root;
-            const recursiveBase = targetRoot?.$recursiveAnchor && recursiveAnchorBase ? recursiveAnchorBase : nodeBaseURL;
+            const targetRoot = resourceIndexByUri.get(nodeBaseUri)?.root;
+            const recursiveBase = targetRoot?.$recursiveAnchor && recursiveAnchorBase ? recursiveAnchorBase : nodeBaseUri;
 
             if (recursiveBase.length > 0) {
-              if (resolutionStack?.has(recursiveBase) || recursiveBase === nodeBaseURL) {
+              if (resolutionStack?.has(recursiveBase) || recursiveBase === nodeBaseUri) {
                 const sourceRoot = resourceIndexByUri.get(recursiveBase)?.root ?? parentSchema;
                 if (!seenRefs.has(ref)) {
                   _merge(next, sourceRoot, recursiveBase, '', false);
@@ -792,7 +1320,8 @@ export class YAMLSchemaService extends JSONSchemaService {
                   next,
                   recursiveBase,
                   '',
-                  nodeBaseURL,
+                  nodeBaseUri,
+                  nodeSourceUri,
                   parentSchemaDependencies,
                   resolutionStack,
                   recursiveAnchorBase,
@@ -806,13 +1335,13 @@ export class YAMLSchemaService extends JSONSchemaService {
 
           // Draft-2020+: $dynamicRef
           else if (isDynamicRef) {
-            const targetResource = baseUri.length > 0 ? _resolveAgainstBase(nodeBaseURL, baseUri) : nodeBaseURL;
+            const targetResource = baseUri.length > 0 ? _resolveAgainstBase(nodeBaseUri, baseUri) : nodeBaseUri;
             const targetFragments = resourceIndexByUri.get(targetResource)?.fragments;
             const targetHasDynamicAnchor = frag.length > 0 && targetFragments?.get(frag)?.dynamic;
             const dynamicTarget = targetHasDynamicAnchor ? currentDynamicScope?.get(frag)?.[0] : undefined;
-            const resolveResource = dynamicTarget ? dynamicTarget._baseUrl : targetResource;
+            const resolveResource = dynamicTarget ? dynamicTarget._baseUri : targetResource;
 
-            if (dynamicTarget && (resolveResource === nodeBaseURL || resolutionStack.has(resolveResource))) {
+            if (dynamicTarget && (resolveResource === nodeBaseUri || resolutionStack.has(resolveResource))) {
               if (!seenRefs.has(ref)) {
                 _merge(next, dynamicTarget, resolveResource, '', false);
                 seenRefs.add(ref);
@@ -827,7 +1356,8 @@ export class YAMLSchemaService extends JSONSchemaService {
                   next,
                   resolveResource,
                   frag,
-                  nodeBaseURL,
+                  nodeBaseUri,
+                  nodeSourceUri,
                   parentSchemaDependencies,
                   resolutionStack,
                   recursiveAnchorBase,
@@ -839,7 +1369,7 @@ export class YAMLSchemaService extends JSONSchemaService {
           }
           // normal $ref with external baseUri
           else if (baseUri.length > 0) {
-            const resolvedBaseUri = _resolveAgainstBase(nodeBaseURL, baseUri);
+            const resolvedBaseUri = _resolveAgainstBase(nodeBaseUri, baseUri);
             if (_mergeIfResourceAlreadyInResolutionStack(ref, resolvedBaseUri, frag)) continue;
             // resolve relative to this node's base URL
             openPromises.push(
@@ -847,7 +1377,8 @@ export class YAMLSchemaService extends JSONSchemaService {
                 next,
                 baseUri,
                 frag,
-                nodeBaseURL,
+                nodeBaseUri,
+                nodeSourceUri,
                 parentSchemaDependencies,
                 resolutionStack,
                 recursiveAnchorBase,
@@ -859,7 +1390,7 @@ export class YAMLSchemaService extends JSONSchemaService {
 
           // local $ref or $dynamicRef
           if (!seenRefs.has(ref)) {
-            _merge(next, parentSchema, nodeBaseURL, frag, isDynamicRef && !!currentDynamicScope);
+            _merge(next, parentSchema, nodeBaseUri, frag, isDynamicRef && !!currentDynamicScope);
             seenRefs.add(ref);
           }
         }
@@ -869,8 +1400,9 @@ export class YAMLSchemaService extends JSONSchemaService {
           (entry) =>
             toWalk.push({
               node: entry,
-              baseURL: next._baseUrl || nodeBaseURL,
-              dialect: nodeDialect,
+              baseUri: next._baseUri || nodeBaseUri,
+              sourceUri: next._sourceUri || nodeSourceUri,
+              schemaDraft: nodeSchemaDraft,
               recursiveAnchorBase,
               inheritedDynamicScope: currentDynamicScope,
             }),
@@ -905,6 +1437,7 @@ export class YAMLSchemaService extends JSONSchemaService {
             segments[0],
             segments[1],
             parentSchemaURL,
+            schema._sourceUri ?? parentSchemaURL,
             parentSchemaDependencies,
             resolutionStack,
             recursiveAnchorBase,
@@ -925,148 +1458,85 @@ export class YAMLSchemaService extends JSONSchemaService {
       while (toWalk.length) {
         const item = toWalk.pop();
         const next = item.node;
-        const nodeBaseURL = next._baseUrl || item.baseURL;
-        const nodeDialect = next._dialect || item.dialect;
-        const nodeRecursiveAnchorBase = item.recursiveAnchorBase ?? (next.$recursiveAnchor ? nodeBaseURL : undefined);
+        const nodeBaseUri = next._baseUri || item.baseUri;
+        const nodeSourceUri = next._sourceUri || item.sourceUri || nodeBaseUri;
+        const nodeSchemaDraft = next._schemaDraft || item.schemaDraft;
+        const nodeRecursiveAnchorBase = item.recursiveAnchorBase ?? (next.$recursiveAnchor ? nodeBaseUri : undefined);
         if (seen.has(next)) continue;
         seen.add(next);
-        _handleRef(next, nodeBaseURL, nodeDialect, nodeRecursiveAnchorBase, item.inheritedDynamicScope, item.siblingRefCycleKeys);
+        _handleRef(
+          next,
+          nodeBaseUri,
+          nodeSourceUri,
+          nodeSchemaDraft,
+          nodeRecursiveAnchorBase,
+          item.inheritedDynamicScope,
+          item.siblingRefCycleKeys
+        );
       }
       return Promise.all(openPromises);
     };
 
     const resolutionStack = new Set<string>(); // prevents $ref/$recursiveRef/$dynamicRef loops across schema URIs
-    const rootResource = schema._baseUrl || schemaURL;
+    const rootResource = schema._baseUri || schemaURL;
     if (rootResource) resolutionStack.add(rootResource);
     await resolveRefs(schema, schema, schemaURL, dependencies, resolutionStack);
     return new ResolvedSchema(schema, resolveErrors);
   }
 
-  public getSchemaForResource(resource: string, doc: JSONDocument): Promise<ResolvedSchema> {
-    const resolveModelineSchema = (): string | undefined => {
-      let schemaFromModeline = getSchemaFromModeline(doc);
-      if (schemaFromModeline !== undefined) {
-        if (!schemaFromModeline.startsWith('file:') && !schemaFromModeline.startsWith('http')) {
-          // If path contains a fragment and it is left intact, "#" will be
-          // considered part of the filename and converted to "%23" by
-          // path.resolve() -> take it out and add back after path.resolve
-          let appendix = '';
-          if (schemaFromModeline.indexOf('#') > 0) {
-            const segments = schemaFromModeline.split('#', 2);
-            schemaFromModeline = segments[0];
-            appendix = segments[1];
-          }
-          if (!path.isAbsolute(schemaFromModeline)) {
-            const resUri = URI.parse(resource);
-            schemaFromModeline = URI.file(path.resolve(path.parse(resUri.fsPath).dir, schemaFromModeline)).toString();
-          } else {
-            schemaFromModeline = URI.file(schemaFromModeline).toString();
-          }
-          if (appendix.length > 0) {
-            schemaFromModeline += '#' + appendix;
-          }
-        }
-        return schemaFromModeline;
-      }
+  public async getSchemaForResource(resource: string, doc: JSONDocument): Promise<ResolvedSchema> {
+    const resolveSchemaForResource = async (schemas: string[]): Promise<ResolvedSchema> => {
+      const schemaHandle = this.createCombinedSchema(resource, schemas);
+      const schema = await Promise.resolve(schemaHandle.getResolvedSchema());
+      return this.finalizeResolvedSchema(schema, schemaHandle.uri, doc, false);
     };
 
-    const resolveSchemaForResource = (schemas: string[]): Promise<ResolvedSchema> => {
-      const schemaHandle = super.createCombinedSchema(resource, schemas);
-      return schemaHandle.getResolvedSchema().then((schema) => {
-        return this.finalizeResolvedSchema(schema, schemaHandle.url, doc, false);
-      });
-    };
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const resolveSchema = async (): Promise<any> => {
-      const seen: { [schemaId: string]: boolean } = Object.create(null);
-      const schemas: string[] = [];
-      let k8sAllSchema: ResolvedSchema = undefined;
-
-      for (const entry of this.filePatternAssociations) {
-        if (entry.matchesPattern(resource)) {
-          for (const schemaId of entry.getURIs()) {
-            if (!seen[schemaId]) {
-              if (this.yamlSettings?.kubernetesCRDStoreEnabled && schemaId === KUBERNETES_SCHEMA_URL) {
-                if (!k8sAllSchema) {
-                  k8sAllSchema = await this.getResolvedSchema(KUBERNETES_SCHEMA_URL);
-                }
-                const kubeSchema = autoDetectKubernetesSchemaFromDocument(
-                  doc,
-                  this.yamlSettings.kubernetesCRDStoreUrl ?? CRD_CATALOG_URL,
-                  k8sAllSchema
-                );
-                if (kubeSchema) {
-                  schemas.push(kubeSchema);
-                  seen[schemaId] = true;
-                } else {
-                  schemas.push(schemaId);
-                  seen[schemaId] = true;
-                }
-              } else {
-                schemas.push(schemaId);
-                seen[schemaId] = true;
-              }
-            }
-          }
-        }
-      }
-
+    const resolveSchema = async (): Promise<ResolvedSchema> => {
+      const candidates = await this.getSchemaCandidatesForResource(resource, doc);
+      const schemas = this.highestPrioritySchemas(candidates);
       if (schemas.length > 0) {
-        // Join all schemas with the highest priority.
-        const highestPrioSchemas = this.highestPrioritySchemas(schemas);
-        return resolveSchemaForResource(highestPrioSchemas);
+        return resolveSchemaForResource(schemas);
       }
-
-      return Promise.resolve(null);
+      return null;
     };
-    const modelineSchema = resolveModelineSchema();
+    const modelineSchema = this.resolveModelineSchema(resource, doc);
     if (modelineSchema) {
+      if (modelineSchema === 'none') {
+        return Promise.resolve(null);
+      }
       return resolveSchemaForResource([modelineSchema]);
     }
-
+    const dollarSchema = this.resolveDollarSchema(resource, doc);
+    if (dollarSchema) {
+      return resolveSchemaForResource([dollarSchema]);
+    }
     if (this.customSchemaProvider) {
-      return this.customSchemaProvider(resource)
-        .then((schemaUri) => {
-          if (Array.isArray(schemaUri)) {
-            if (schemaUri.length === 0) {
-              return resolveSchema();
-            }
-            return Promise.all(
-              schemaUri.map((schemaUri) => {
-                return this.resolveCustomSchema(schemaUri, doc);
-              })
-            ).then(
-              (schemas) => {
-                return {
-                  errors: [],
-                  schema: {
-                    allOf: schemas.map((schemaObj) => {
-                      return schemaObj.schema;
-                    }),
-                  },
-                };
-              },
-              () => {
-                return resolveSchema();
-              }
-            );
-          }
-
-          if (!schemaUri) {
+      try {
+        const schemaUri = await this.customSchemaProvider(resource);
+        if (Array.isArray(schemaUri)) {
+          if (schemaUri.length === 0) {
             return resolveSchema();
           }
-
-          return this.resolveCustomSchema(schemaUri, doc);
-        })
-        .then(
-          (schema) => {
-            return schema;
-          },
-          () => {
-            return resolveSchema();
-          }
-        );
+          const schemas = await Promise.all(schemaUri.map((uri) => this.resolveCustomSchema(uri, doc)));
+          const errors = schemas.flatMap((schemaObj) => schemaObj.errors ?? []);
+          const warnings = schemas.flatMap((schemaObj) => schemaObj.warnings ?? []);
+          const schemaDraft = schemas.find((schemaObj) => schemaObj.schemaDraft)?.schemaDraft;
+          return new ResolvedSchema(
+            {
+              allOf: schemas.map((schemaObj) => schemaObj.schema),
+            },
+            errors,
+            warnings,
+            schemaDraft
+          );
+        }
+        if (!schemaUri) {
+          return resolveSchema();
+        }
+        return this.resolveCustomSchema(schemaUri, doc);
+      } catch {
+        return resolveSchema();
+      }
     }
     return resolveSchema();
   }
@@ -1082,9 +1552,9 @@ export class YAMLSchemaService extends JSONSchemaService {
       if (schema.schema.schemaSequence && schema.schema.schemaSequence[(<SingleYAMLDocument>doc).currentDocIndex]) {
         const selectedSchema = schema.schema.schemaSequence[(<SingleYAMLDocument>doc).currentDocIndex];
         if (includeErrorsForSequence) {
-          return new ResolvedSchema(selectedSchema, schema.errors);
+          return new ResolvedSchema(selectedSchema, schema.errors, schema.warnings, schema.schemaDraft);
         }
-        return new ResolvedSchema(selectedSchema);
+        return new ResolvedSchema(selectedSchema, [], [], schema.schemaDraft);
       }
     }
     return schema;
@@ -1092,24 +1562,25 @@ export class YAMLSchemaService extends JSONSchemaService {
 
   // Set the priority of a schema in the schema service
   public addSchemaPriority(uri: string, priority: number): void {
-    let currSchemaArray = this.schemaPriorityMapping.get(uri);
+    const id = normalizeId(uri);
+    const currSchemaArray = this.schemaPriorityMapping.get(id);
     if (currSchemaArray) {
-      currSchemaArray = currSchemaArray.add(priority);
-      this.schemaPriorityMapping.set(uri, currSchemaArray);
+      currSchemaArray.add(priority);
+      this.schemaPriorityMapping.set(id, currSchemaArray);
     } else {
-      this.schemaPriorityMapping.set(uri, new Set<SchemaPriority>().add(priority));
+      this.schemaPriorityMapping.set(id, new Set<SchemaPriority>().add(priority));
     }
   }
 
   /**
    * Search through all the schemas and find the ones with the highest priority
    */
-  private highestPrioritySchemas(schemas: string[]): string[] {
+  private highestPrioritySchemas(candidates: SchemaCandidate[]): string[] {
     let highestPrio = 0;
     const priorityMapping = new Map<SchemaPriority, string[]>();
-    schemas.forEach((schema) => {
+    candidates.forEach((candidate) => {
       // If the schema does not have a priority then give it a default one of [0]
-      const priority = this.schemaPriorityMapping.get(schema) || [0];
+      const priority = this.schemaPriorityMapping.get(candidate.prioritySource) || [0];
       priority.forEach((prio) => {
         if (prio > highestPrio) {
           highestPrio = prio;
@@ -1118,19 +1589,19 @@ export class YAMLSchemaService extends JSONSchemaService {
         // Build up a mapping of priority to schemas so that we can easily get the highest priority schemas easier
         let currPriorityArray = priorityMapping.get(prio);
         if (currPriorityArray) {
-          currPriorityArray = (currPriorityArray as string[]).concat(schema);
+          currPriorityArray = (currPriorityArray as string[]).concat(candidate.uri);
           priorityMapping.set(prio, currPriorityArray);
         } else {
-          priorityMapping.set(prio, [schema]);
+          priorityMapping.set(prio, [candidate.uri]);
         }
       });
     });
     return priorityMapping.get(highestPrio) || [];
   }
 
-  private async resolveCustomSchema(schemaUri, doc): ResolvedSchema {
+  private async resolveCustomSchema(schemaUri: string, doc?: JSONDocument): Promise<ResolvedSchema> {
     const unresolvedSchema = await this.loadSchema(schemaUri);
-    const schema = await this.resolveSchemaContent(unresolvedSchema, schemaUri, []);
+    const schema = await this.resolveSchemaContent(unresolvedSchema, schemaUri, {});
     return this.finalizeResolvedSchema(schema, schemaUri, doc, true);
   }
 
@@ -1139,7 +1610,7 @@ export class YAMLSchemaService extends JSONSchemaService {
    * Overrides previous schemas set for that schema ID.
    */
   public async saveSchema(schemaId: string, schemaContent: JSONSchema): Promise<void> {
-    const id = this.normalizeId(schemaId);
+    const id = normalizeId(schemaId);
     this.getOrAddSchemaHandle(id, schemaContent);
     this.schemaPriorityMapping.set(id, new Set<SchemaPriority>().add(SchemaPriority.Settings));
     return Promise.resolve(undefined);
@@ -1158,7 +1629,7 @@ export class YAMLSchemaService extends JSONSchemaService {
    * Delete a schema with schema ID.
    */
   public async deleteSchema(schemaId: string): Promise<void> {
-    const id = this.normalizeId(schemaId);
+    const id = normalizeId(schemaId);
     if (this.schemasById[id]) {
       delete this.schemasById[id];
     }
@@ -1201,7 +1672,7 @@ export class YAMLSchemaService extends JSONSchemaService {
    * @returns the JSON Schema resolved at that specific path
    */
   private resolveJSONSchemaToSection(schema: JSONSchema, paths: string): JSONSchema {
-    const splitPathway = paths.split('/');
+    const splitPathway = paths.split(PATH_SEP);
     let resolvedSchemaLocation = schema;
     for (const path of splitPathway) {
       if (path === '') {
@@ -1220,7 +1691,6 @@ export class YAMLSchemaService extends JSONSchemaService {
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private resolveNext(object: any, token: any): void {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     if (Array.isArray(object) && isNaN(token)) {
       throw new Error('Expected a number after the array object');
     } else if (typeof object === 'object' && typeof token !== 'string') {
@@ -1228,94 +1698,210 @@ export class YAMLSchemaService extends JSONSchemaService {
     }
   }
 
-  /**
-   * Everything below here is needed because we're importing from vscode-json-languageservice umd and we need
-   * to provide a wrapper around the javascript methods we are calling since they have no type
-   */
+  public get promise(): PromiseConstructor {
+    return this.promiseConstructor;
+  }
 
-  normalizeId(id: string): string {
-    // The parent's `super.normalizeId(id)` isn't visible, so duplicated the code here
-    try {
-      return URI.parse(id).toString();
-    } catch (e) {
-      return id;
+  public dispose(): void {
+    while (this.callOnDispose.length > 0) {
+      this.callOnDispose.pop()!();
     }
   }
 
-  getOrAddSchemaHandle(id: string, unresolvedSchemaContent?: JSONSchema): SchemaHandle {
-    return super.getOrAddSchemaHandle(id, unresolvedSchemaContent);
+  private addSchemaHandle(id: string, unresolvedSchemaContent?: JSONSchema): SchemaHandle {
+    const schemaHandle = new SchemaHandle(this, id, unresolvedSchemaContent);
+    this.schemasById[id] = schemaHandle;
+    return schemaHandle;
   }
 
-  loadSchema(schemaUri: string): Promise<UnresolvedSchema> {
-    const requestService = this.requestService;
-    return super.loadSchema(schemaUri).then(async (unresolvedJsonSchema: UnresolvedSchema) => {
-      // If json-language-server failed to parse the schema, attempt to parse it as YAML instead.
-      // If the YAML file starts with %YAML 1.x or contains a comment with a number the schema will
-      // contain a number instead of being undefined, so we need to check for that too.
-      if (
-        unresolvedJsonSchema.errors &&
-        (unresolvedJsonSchema.schema === undefined || typeof unresolvedJsonSchema.schema === 'number')
-      ) {
-        return requestService(schemaUri).then(
-          (content) => {
-            if (!content) {
-              const errorMessage = l10n.t(
-                "Unable to load schema from '{0}': No content. {1}",
-                toDisplayString(schemaUri),
-                unresolvedJsonSchema.errors
-              );
-              return new UnresolvedSchema(<JSONSchema>{}, [errorMessage]);
-            }
+  private getOrAddSchemaHandle(id: string, unresolvedSchemaContent?: JSONSchema): SchemaHandle {
+    return this.schemasById[id] || this.addSchemaHandle(id, unresolvedSchemaContent);
+  }
 
-            try {
-              const schemaContent = parse(content);
-              return new UnresolvedSchema(schemaContent, []);
-            } catch (yamlError) {
-              const errorMessage = l10n.t("Unable to parse content from '{0}': {1}.", toDisplayString(schemaUri), yamlError);
-              return new UnresolvedSchema(<JSONSchema>{}, [errorMessage]);
-            }
-          },
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (error: any) => {
-            let errorMessage = error.toString();
-            const errorSplit = error.toString().split('Error: ');
-            if (errorSplit.length > 1) {
-              // more concise error message, URL and context are attached by caller anyways
-              errorMessage = errorSplit[1];
-            }
-            return new UnresolvedSchema(<JSONSchema>{}, [errorMessage]);
-          }
-        );
-      }
-      unresolvedJsonSchema.uri = schemaUri;
-      if (this.schemaUriToNameAndDescription.has(schemaUri)) {
-        const { name, description, versions } = this.schemaUriToNameAndDescription.get(schemaUri);
-        unresolvedJsonSchema.schema.title = name ?? unresolvedJsonSchema.schema.title;
-        unresolvedJsonSchema.schema.description = description ?? unresolvedJsonSchema.schema.description;
-        unresolvedJsonSchema.schema.versions = versions ?? unresolvedJsonSchema.schema.versions;
-      } else if (unresolvedJsonSchema.errors && unresolvedJsonSchema.errors.length > 0) {
-        let errorMessage: string = unresolvedJsonSchema.errors[0];
-        if (errorMessage.toLowerCase().indexOf('load') !== -1) {
-          errorMessage = l10n.t("Unable to load schema from '{0}': No content.", toDisplayString(schemaUri));
-        } else if (errorMessage.toLowerCase().indexOf('parse') !== -1) {
-          const content = await requestService(schemaUri);
-          const jsonErrors: Json.ParseError[] = [];
-          const schemaContent = Json.parse(content, jsonErrors);
-          if (jsonErrors.length && schemaContent) {
-            const { offset } = jsonErrors[0];
-            const { line, column } = getLineAndColumnFromOffset(content, offset);
-            errorMessage = l10n.t(
-              "Unable to parse content from '{0}': Parse error at line: {1} column: {2}",
-              toDisplayString(schemaUri),
-              line,
-              column
-            );
+  private addFilePatternAssociation(pattern: string[], folderUri: string | undefined, uris: string[]): FilePatternAssociation {
+    const association = new FilePatternAssociation(pattern, folderUri, uris);
+    this.filePatternAssociations.push(association);
+    return association;
+  }
+
+  private createCombinedSchema(resource: string, schemaIds: string[]): SchemaHandle {
+    if (schemaIds.length === 1) {
+      return this.getOrAddSchemaHandle(schemaIds[0]);
+    }
+    const combinedSchemaId = 'schemaservice://combinedSchema/' + encodeURIComponent(resource);
+    const combinedSchema: JSONSchema = {
+      allOf: schemaIds.map((schemaId) => ({ $ref: schemaId })),
+    };
+    return this.addSchemaHandle(combinedSchemaId, combinedSchema);
+  }
+
+  private getAssociatedSchemas(resource: string): string[] {
+    const seen: { [schemaId: string]: boolean } = Object.create(null);
+    const schemas: string[] = [];
+    const normalizedResource = normalizeResourceForMatching(resource);
+    for (const entry of this.filePatternAssociations) {
+      if (entry.matchesPattern(normalizedResource)) {
+        for (const schemaId of entry.getURIs()) {
+          if (!seen[schemaId]) {
+            schemas.push(schemaId);
+            seen[schemaId] = true;
           }
         }
-        return new UnresolvedSchema(<JSONSchema>{}, [errorMessage]);
       }
-      return unresolvedJsonSchema;
-    });
+    }
+    return schemas;
+  }
+
+  public getSchemaURIsForResource(resource: string, document?: JSONDocument): string[] {
+    if (document) {
+      const modelineSchema = this.resolveModelineSchema(resource, document);
+      if (modelineSchema) {
+        return modelineSchema === 'none' ? [] : [modelineSchema];
+      }
+      const dollarSchema = this.resolveDollarSchema(resource, document);
+      if (dollarSchema) {
+        return [dollarSchema];
+      }
+    }
+    return this.getAssociatedSchemas(resource);
+  }
+
+  private async loadJSONSchema(url: string, content: string): Promise<UnresolvedSchema> {
+    try {
+      const errors = [];
+      if (content.charCodeAt(0) === 65279) {
+        errors.push(
+          toDiagnostic(
+            l10n.t("Problem reading content from '{0}': UTF-8 with BOM detected, only UTF 8 is allowed.", toDisplayString(url)),
+            ErrorCode.SchemaResolveError,
+            url
+          )
+        );
+        content = content.trimStart();
+      }
+      let schemaContent: JSONSchema = {};
+      const jsonErrors: Json.ParseError[] = [];
+      schemaContent = Json.parse(content, jsonErrors);
+      if (jsonErrors.length) {
+        const { line, column } = getLineAndColumnFromOffset(content, jsonErrors[0].offset);
+        errors.push(
+          toDiagnostic(
+            l10n.t(
+              "Unable to parse content from '{0}': Parse error at line: {1} column: {2}",
+              toDisplayString(url),
+              line,
+              column
+            ),
+            ErrorCode.SchemaResolveError,
+            url
+          )
+        );
+      }
+      return new UnresolvedSchema(schemaContent, errors);
+    } catch (error) {
+      const { code } = error;
+      const message = toLoadErrorReason(error);
+      const errorCode = ErrorCode.SchemaResolveError + (typeof code === 'number' && code < 0x10000 ? code : 0);
+      const errorMessage = message
+        ? l10n.t("Unable to load schema from '{0}': {1}.", toDisplayString(url), message)
+        : l10n.t("Unable to load schema from '{0}'.", toDisplayString(url));
+      return new UnresolvedSchema(<JSONSchema>{}, [toDiagnostic(errorMessage, errorCode, url)]);
+    }
+  }
+
+  async loadYAMLSchema(url: string, content: string): Promise<UnresolvedSchema> {
+    try {
+      try {
+        const schemaContent = parse(content);
+        return new UnresolvedSchema(schemaContent, []);
+      } catch (yamlError) {
+        const errorMessage = l10n.t("Unable to parse content from '{0}': {1}.", toDisplayString(url), yamlError);
+        return new UnresolvedSchema(<JSONSchema>{}, [toDiagnostic(errorMessage, ErrorCode.SchemaResolveError, url)]);
+      }
+    } catch (error) {
+      let errorMessage = error.toString();
+      const errorSplit = error.toString().split('Error: ');
+      if (errorSplit.length > 1) {
+        // more concise error message, URL and context are attached by caller anyways
+        errorMessage = errorSplit[1];
+      }
+      return new UnresolvedSchema(<JSONSchema>{}, [toDiagnostic(errorMessage, ErrorCode.SchemaResolveError, url)]);
+    }
+  }
+
+  async loadSchema(schemaUri: string): Promise<UnresolvedSchema> {
+    const bundledMetaSchema = bundledMetaSchemas.get(normalizeSchemaDraftUri(schemaUri));
+    if (bundledMetaSchema) {
+      // Serve the JSON Schema meta-schemas from the bundle, without a request. Copy them: resolving adds bookkeeping fields.
+      return new UnresolvedSchema(structuredClone(bundledMetaSchema) as JSONSchema);
+    }
+    const requestService = this.requestService;
+    let probablyYaml = false;
+    try {
+      const extension = path.extname(URI.parse(schemaUri).path);
+      probablyYaml = extension === '.yaml' || extension === '.yml';
+    } catch {
+      // url parse or path parse error; do nothing
+    }
+
+    let unresolvedSchema: UnresolvedSchema;
+    if (!requestService) {
+      const errorMessage = l10n.t(
+        "Unable to load schema from '{0}'. No schema request service available",
+        toDisplayString(schemaUri)
+      );
+      unresolvedSchema = new UnresolvedSchema(<JSONSchema>{}, [
+        toDiagnostic(errorMessage, ErrorCode.SchemaResolveError, schemaUri),
+      ]);
+    } else {
+      let content = undefined;
+      let caughtError = undefined;
+      try {
+        content = await this.requestService(schemaUri);
+      } catch (e) {
+        caughtError = e;
+      }
+      if (!content) {
+        if (caughtError) {
+          const { code } = caughtError;
+          const message = toLoadErrorReason(caughtError);
+          const errorCode = ErrorCode.SchemaResolveError + (typeof code === 'number' && code < 0x10000 ? code : 0);
+          const errorMessage = message
+            ? l10n.t("Unable to load schema from '{0}': {1}.", toDisplayString(schemaUri), message)
+            : l10n.t("Unable to load schema from '{0}'.", toDisplayString(schemaUri));
+          unresolvedSchema = new UnresolvedSchema(<JSONSchema>{}, [toDiagnostic(errorMessage, errorCode, schemaUri)]);
+        } else {
+          const errorMessage = l10n.t("Unable to load schema from '{0}': No content.", toDisplayString(schemaUri));
+          unresolvedSchema = new UnresolvedSchema(<JSONSchema>{}, [
+            toDiagnostic(errorMessage, ErrorCode.SchemaResolveError, schemaUri),
+          ]);
+        }
+      } else {
+        if (!probablyYaml) {
+          unresolvedSchema = await this.loadJSONSchema(schemaUri, content);
+          // If json-language-server failed to parse the schema, attempt to parse it as YAML instead.
+          // If the YAML file starts with %YAML 1.x or contains a comment with a number the schema will
+          // contain a number instead of being undefined, so we need to check for that too.
+          if (unresolvedSchema.errors && (unresolvedSchema.schema === undefined || typeof unresolvedSchema.schema === 'number')) {
+            unresolvedSchema = await this.loadYAMLSchema(schemaUri, content);
+          }
+        } else {
+          unresolvedSchema = await this.loadYAMLSchema(schemaUri, content);
+        }
+      }
+    }
+
+    unresolvedSchema.uri = schemaUri;
+    if (this.schemaUriToNameAndDescription.has(schemaUri)) {
+      const { name, description, versions } = this.schemaUriToNameAndDescription.get(schemaUri);
+      unresolvedSchema.schema.title = name ?? unresolvedSchema.schema.title;
+      unresolvedSchema.schema.description = description ?? unresolvedSchema.schema.description;
+      unresolvedSchema.schema.versions = versions ?? unresolvedSchema.schema.versions;
+    } else if (unresolvedSchema.errors && unresolvedSchema.errors.length > 0) {
+      const schemaError = unresolvedSchema.errors[0];
+      return new UnresolvedSchema(<JSONSchema>{}, [toDiagnostic(schemaError.message, schemaError.code, schemaUri)]);
+    }
+    return unresolvedSchema;
   }
 
   registerExternalSchema(
@@ -1329,28 +1915,90 @@ export class YAMLSchemaService extends JSONSchemaService {
     if (name || description) {
       this.schemaUriToNameAndDescription.set(uri, { name, description, versions });
     }
-    return super.registerExternalSchema(uri, filePatterns, unresolvedSchema);
+    const config: SchemaConfiguration = { uri: uri, fileMatch: filePatterns, schema: unresolvedSchema };
+    const id = normalizeId(config.uri);
+    this.registeredSchemasIds[id] = true;
+
+    if (config.fileMatch && config.fileMatch.length) {
+      this.addFilePatternAssociation(config.fileMatch, config.folderUri, [id]);
+    }
+    return config.schema ? this.addSchemaHandle(id, config.schema) : this.getOrAddSchemaHandle(id);
   }
 
   clearExternalSchemas(): void {
-    super.clearExternalSchemas();
+    this.schemasById = {};
+    this.filePatternAssociations = [];
+    this.registeredSchemasIds = {};
+    this.cachedSchemaForResource = undefined;
+
+    for (const id in this.contributionSchemas) {
+      this.schemasById[id] = this.contributionSchemas[id];
+      this.registeredSchemasIds[id] = true;
+    }
+    for (const contributionAssociation of this.contributionAssociations) {
+      this.filePatternAssociations.push(contributionAssociation);
+    }
   }
 
   setSchemaContributions(schemaContributions: ISchemaContributions): void {
-    super.setSchemaContributions(schemaContributions);
+    if (schemaContributions.schemas) {
+      const schemas = schemaContributions.schemas;
+      for (const id in schemas) {
+        const normalizedId = normalizeId(id);
+        this.contributionSchemas[normalizedId] = this.addSchemaHandle(normalizedId, schemas[id]);
+      }
+    }
+    if (Array.isArray(schemaContributions.schemaAssociations)) {
+      const schemaAssociations = schemaContributions.schemaAssociations;
+      for (const schemaAssociation of schemaAssociations) {
+        const uris = schemaAssociation.uris.map(normalizeId);
+        const association = this.addFilePatternAssociation(schemaAssociation.pattern, schemaAssociation.folderUri, uris);
+        this.contributionAssociations.push(association);
+      }
+    }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getRegisteredSchemaIds(filter?: (scheme: any) => boolean): string[] {
-    return super.getRegisteredSchemaIds(filter);
+  getRegisteredSchemaIds(filter?: (scheme: string) => boolean): string[] {
+    return Object.keys(this.registeredSchemasIds).filter((id) => {
+      const scheme = URI.parse(id).scheme;
+      return scheme !== 'schemaservice' && (!filter || filter(scheme));
+    });
   }
 
-  getResolvedSchema(schemaId: string): Promise<ResolvedSchema> {
-    return super.getResolvedSchema(schemaId);
+  getResolvedSchema(schemaId: string): Promise<ResolvedSchema | undefined> {
+    const id = normalizeId(schemaId);
+    const schemaHandle = this.schemasById[id];
+    if (schemaHandle) {
+      return Promise.resolve(schemaHandle.getResolvedSchema());
+    }
+    return Promise.resolve(undefined);
   }
 
   onResourceChange(uri: string): boolean {
-    return super.onResourceChange(uri);
+    this.cachedSchemaForResource = undefined;
+
+    let hasChanges = false;
+    uri = normalizeId(uri);
+
+    const toWalk = [uri];
+    const all: (SchemaHandle | undefined)[] = Object.keys(this.schemasById).map((key) => this.schemasById[key]);
+
+    while (toWalk.length) {
+      const curr = toWalk.pop()!;
+      for (let i = 0; i < all.length; i++) {
+        const handle = all[i];
+        if (handle && (handle.uri === curr || handle.dependencies[curr])) {
+          if (handle.uri !== curr) {
+            toWalk.push(handle.uri);
+          }
+          if (handle.clearSchema()) {
+            hasChanges = true;
+          }
+          all[i] = undefined;
+        }
+      }
+    }
+    return hasChanges;
   }
 }
 
@@ -1360,10 +2008,49 @@ function toDisplayString(url: string): string {
     if (uri.scheme === 'file') {
       return uri.fsPath;
     }
-  } catch (e) {
+  } catch {
     // ignore
   }
   return url;
+}
+
+/**
+ * Extracts a concise, human-readable reason from a schema request failure.
+ * @param error the value thrown by the request, an Error or a string
+ * @returns the reason to report, or an empty string when none can be determined
+ */
+export function toLoadErrorReason(error: unknown): string {
+  const err = error as { message?: unknown; code?: unknown } | undefined;
+  let message = typeof err?.message === 'string' ? err.message : String(error ?? '');
+
+  const errorSplit = message.split('Error: ');
+  if (errorSplit.length > 1) {
+    // more concise error message, URL and context are attached by caller anyways
+    const tail = errorSplit[errorSplit.length - 1].trim();
+    // keep the leading context when the nested prefix has nothing after it
+    message = tail || errorSplit.slice(0, -1).join('Error: ');
+  }
+
+  // drop a now-dangling 'Error:'/'Error' marker left by an empty nested message
+  message = message.trim().replace(/[.\s]*\bError:?$/, '');
+  if (message.endsWith('.')) {
+    message = message.slice(0, -1).trimEnd();
+  }
+
+  // e.g. ECONNREFUSED carries no message at all; the code is the only detail available
+  if (!message && typeof err?.code === 'string' && err.code) {
+    return err.code;
+  }
+  return message;
+}
+
+function normalizeResourceForMatching(resource: string): string {
+  // remove queries and fragments, normalize drive capitalization
+  try {
+    return URI.parse(resource).with({ fragment: null, query: null }).toString(true);
+  } catch {
+    return resource;
+  }
 }
 
 function getLineAndColumnFromOffset(text: string, offset: number): { line: number; column: number } {
@@ -1373,54 +2060,21 @@ function getLineAndColumnFromOffset(text: string, offset: number): { line: numbe
   return { line, column };
 }
 
-function normalizeSchemaUri(uri: string | AnySchemaObject): string {
-  if (!uri) return '';
-
-  let s: string;
-  if (typeof uri === 'string') {
-    s = uri;
-  } else {
-    s = uri.$id || uri.id || '';
-  }
-  s = s.trim();
-
-  // strips fragment (# or #/something)
-  const hash = s.indexOf('#');
-
-  s = hash === -1 ? s : s.slice(0, hash);
-
-  // normalize http to https (don't normalize custom dialects)
-  s = s.replace(/^http:\/\/json-schema\.org\//i, 'https://json-schema.org/');
-
-  // normalize to no trailing slash
-  s = s.replace(/\/+$/g, '');
-  return s;
-}
-
-function knownDialectFromSchemaUri(schemaUri?: string): SchemaDialect {
-  if (schemaUri === normalizeSchemaUri(ajv4.defaultMeta())) return SchemaDialect.draft04;
-  if (schemaUri === normalizeSchemaUri(ajv7.defaultMeta())) return SchemaDialect.draft07;
-  if (schemaUri === normalizeSchemaUri(ajv2019.defaultMeta())) return SchemaDialect.draft2019;
-  if (schemaUri === normalizeSchemaUri(ajv2020.defaultMeta())) return SchemaDialect.draft2020;
-  return undefined;
-}
-
-async function pickSchemaDialect(
+async function pickSchemaDraft(
   $schema: string | undefined,
   loadSchema?: (uri: string) => Promise<UnresolvedSchema>
-): Promise<SchemaDialect> {
+): Promise<SchemaDraft> {
   if (!$schema) return undefined;
-  const s = normalizeSchemaUri($schema || '');
+  const s = normalizeSchemaDraftUri($schema);
 
-  const dialect = knownDialectFromSchemaUri(s);
-  if (dialect) return dialect;
+  const schemaDraft = metaSchemaDrafts.get(s);
+  if (schemaDraft) return schemaDraft;
 
   // cache custom dialect result
-  const cached = schemaDialectCache.get(s);
-  if (cached) {
-    return cached;
+  if (schemaDraftCache.has(s)) {
+    return schemaDraftCache.get(s);
   }
-  const inflight = schemaDialectInFlight.get(s);
+  const inflight = schemaDraftInFlight.get(s);
   if (inflight) {
     return inflight;
   }
@@ -1433,33 +2087,15 @@ async function pickSchemaDialect(
     if (meta.errors?.length) return undefined;
     const metaSchema = meta.schema;
     if (!metaSchema || typeof metaSchema !== 'object') return undefined;
-    const metaDialect = knownDialectFromSchemaUri(metaSchema.$schema);
-    if (metaDialect) return metaDialect;
-    return undefined;
+    return metaSchemaDrafts.get(normalizeSchemaDraftUri(metaSchema.$schema));
   })();
 
-  schemaDialectInFlight.set(s, promise);
+  schemaDraftInFlight.set(s, promise);
   try {
     const result = await promise;
-    schemaDialectCache.set(s, result);
+    schemaDraftCache.set(s, result);
     return result;
   } finally {
-    schemaDialectInFlight.delete(s);
-  }
-}
-
-function pickMetaValidator(dialect: SchemaDialect): ValidateFunction | undefined {
-  switch (dialect) {
-    case SchemaDialect.draft04:
-      return schema04Validator;
-    case SchemaDialect.draft07:
-      return schema07Validator;
-    case SchemaDialect.draft2019:
-      return schema2019Validator;
-    case SchemaDialect.draft2020:
-      return schema2020Validator;
-    default:
-      // don't meta-validate unknown schema URI
-      return undefined;
+    schemaDraftInFlight.delete(s);
   }
 }

@@ -2,12 +2,15 @@
  *  Copyright (c) Red Hat. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { setupLanguageService, setupTextDocument } from './utils/testHelper';
-import * as assert from 'assert';
-import { ServiceSetup } from './utils/serviceSetup';
-import { DocumentLink } from 'vscode-languageserver-types';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
-import { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers';
+
+import { describe, it, before } from 'node:test';
+import { setupLanguageService, setupTextDocument } from './utils/testHelper.js';
+import assert from 'assert';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import type { DocumentLink } from 'vscode-languageserver-types';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
+import type { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers.js';
 
 describe('Find Links Tests', () => {
   let languageHandler: LanguageHandlers;
@@ -30,26 +33,22 @@ describe('Find Links Tests', () => {
   }
 
   describe('Jump to definition', function () {
-    it('Find source definition', (done) => {
+    it('Find source definition', async () => {
       const content =
         "definitions:\n  link:\n    type: string\ntype: object\nproperties:\n  uri:\n    $ref: '#/definitions/link'\n";
-      const definitions = findLinks(content);
-      definitions
-        .then(function (results) {
-          assert.equal(results.length, 1);
-          assert.deepEqual(results[0].range, {
-            start: {
-              line: 6,
-              character: 11,
-            },
-            end: {
-              line: 6,
-              character: 29,
-            },
-          });
-          assert.deepEqual(results[0].target, 'file://~/Desktop/vscode-k8s/test.yaml#3,5');
-        })
-        .then(done, done);
+      const results = await findLinks(content);
+      assert.equal(results.length, 1);
+      assert.deepEqual(results[0].range, {
+        start: {
+          line: 6,
+          character: 11,
+        },
+        end: {
+          line: 6,
+          character: 29,
+        },
+      });
+      assert.deepEqual(results[0].target, 'file://~/Desktop/vscode-k8s/test.yaml#3,5');
     });
   });
 

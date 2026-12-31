@@ -2,15 +2,11 @@
  *  Copyright (c) Red Hat, Inc. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { Connection } from 'vscode-languageserver';
-import {
-  MODIFICATION_ACTIONS,
-  SchemaAdditions,
-  SchemaDeletions,
-  SchemaDeletionsAll,
-} from '../../languageservice/services/yamlSchemaService';
-import { LanguageService } from '../../languageservice/yamlLanguageService';
-import { SchemaModificationNotification } from '../../requestTypes';
+import type { Connection } from 'vscode-languageserver';
+import type { SchemaAdditions, SchemaDeletions, SchemaDeletionsAll } from '../../languageservice/services/yamlSchemaService.js';
+import { MODIFICATION_ACTIONS } from '../../languageservice/services/yamlSchemaService.js';
+import type { LanguageService } from '../../languageservice/yamlLanguageService.js';
+import { SchemaModificationNotification } from '../../requestTypes.js';
 
 export class RequestHandlers {
   private languageService: LanguageService;

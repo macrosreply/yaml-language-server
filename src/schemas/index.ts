@@ -1,11 +1,11 @@
-import * as ebuilderComponentSchema from './ebuilder.component.schema.json';
-import * as ebuilderConfigsAppSchema from './ebuilder.configs.app.schema.json';
-import * as ebuilderConfigsConstantSchema from './ebuilder.configs.constant.schema.json';
-import * as ebuilderConfigsSecuritySchema from './ebuilder.configs.security.schema.json';
-import * as ebuilderConfigsSqlSchema from './ebuilder.configs.sql.schema.json';
-import * as ebuilderConfigsTaskSchema from './ebuilder.configs.task.schema.json';
-import * as ebuilderConfigsUiSchema from './ebuilder.configs.ui.schema.json';
-import * as ebuilderLocaleSchema from './ebuilder.locale.schema.json';
+import ebuilderComponentSchema from './ebuilder.component.schema.json' with { type: 'json' };
+import ebuilderConfigsAppSchema from './ebuilder.configs.app.schema.json' with { type: 'json' };
+import ebuilderConfigsConstantSchema from './ebuilder.configs.constant.schema.json' with { type: 'json' };
+import ebuilderConfigsSecuritySchema from './ebuilder.configs.security.schema.json' with { type: 'json' };
+import ebuilderConfigsSqlSchema from './ebuilder.configs.sql.schema.json' with { type: 'json' };
+import ebuilderConfigsTaskSchema from './ebuilder.configs.task.schema.json' with { type: 'json' };
+import ebuilderConfigsUiSchema from './ebuilder.configs.ui.schema.json' with { type: 'json' };
+import ebuilderLocaleSchema from './ebuilder.locale.schema.json' with { type: 'json' };
 
 const schemas = {
   'ebuilder.component.schema.json': ebuilderComponentSchema,

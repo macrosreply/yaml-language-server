@@ -2,20 +2,26 @@
  *  Copyright (c) IBM Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { SCHEMA_ID, TestCustomSchemaProvider, setupLanguageService, setupSchemaIDTextDocument } from './utils/testHelper';
-import { ServiceSetup } from './utils/serviceSetup';
-import { Diagnostic } from 'vscode-languageserver-types';
+
+import { describe, it, before, beforeEach, afterEach } from 'node:test';
+import type { TestCustomSchemaProvider } from './utils/testHelper.js';
+import { SCHEMA_ID, setupLanguageService, setupSchemaIDTextDocument, getDiagnosticMessage } from './utils/testHelper.js';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import type { Diagnostic } from 'vscode-languageserver-types';
 import { expect } from 'chai';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
-import { ValidationHandler } from '../src/languageserver/handlers/validationHandlers';
-import { KUBERNETES_SCHEMA_URL } from '../src/languageservice/utils/schemaUrls';
-import { JSONSchema } from '../src/languageservice/jsonSchema';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
+import type { ValidationHandler } from '../src/languageserver/handlers/validationHandlers.js';
+import { DEFAULT_KUBERNETES_SCHEMA_VERSION } from '../src/languageservice/utils/schemaUrls.js';
+import type { JSONSchema } from '../src/languageservice/jsonSchema.js';
 
 describe('Validation Tests', () => {
   let languageSettingsSetup: ServiceSetup;
   let validationHandler: ValidationHandler;
   let yamlSettings: SettingsState;
   let schemaProvider: TestCustomSchemaProvider;
+
+  const KUBERNETES_SCHEMA_URL = `https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/${DEFAULT_KUBERNETES_SCHEMA_VERSION}-standalone-strict/all.json`;
 
   const toContent = (data: unknown): string => JSON.stringify(data, null, 2);
 
@@ -1994,8 +2000,10 @@ a: true`);
 elements:
   - b: 1`);
         expect(result).to.have.length(2);
-        expect(result.some((d) => d.message.includes('Missing property') && d.message.includes('a'))).to.eq(true);
-        expect(result.some((d) => d.message.includes('Property b is not allowed.'))).to.eq(true);
+        expect(
+          result.some((d) => getDiagnosticMessage(d).includes('Missing property') && getDiagnosticMessage(d).includes('a'))
+        ).to.eq(true);
+        expect(result.some((d) => getDiagnosticMessage(d).includes('Property b is not allowed.'))).to.eq(true);
       });
 
       it('correct extended schema', async () => {
@@ -2049,8 +2057,10 @@ a: true`);
 elements:
   - b: 1`);
         expect(result).to.have.length(2);
-        expect(result.some((d) => d.message.includes('Missing property') && d.message.includes('a'))).to.eq(true);
-        expect(result.some((d) => d.message.includes('Property b is not allowed.'))).to.eq(true);
+        expect(
+          result.some((d) => getDiagnosticMessage(d).includes('Missing property') && getDiagnosticMessage(d).includes('a'))
+        ).to.eq(true);
+        expect(result.some((d) => getDiagnosticMessage(d).includes('Property b is not allowed.'))).to.eq(true);
       });
 
       it('correct extended schema', async () => {

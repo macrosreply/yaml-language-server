@@ -1,4 +1,4 @@
-import type { ASTNode } from '../jsonASTTypes';
+import type { ASTNode } from '../jsonLanguageTypes.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function getNodeValue(node: ASTNode): any {
@@ -21,7 +21,7 @@ export function getNodeValue(node: ASTNode): any {
     case 'number':
       return node.value;
     case 'boolean':
-      return node.source;
+      return node.value;
     default:
       return undefined;
   }

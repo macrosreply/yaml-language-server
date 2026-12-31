@@ -2,20 +2,26 @@
  *  Copyright (c) IBM Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { SCHEMA_ID, TestCustomSchemaProvider, setupLanguageService, setupSchemaIDTextDocument } from './utils/testHelper';
-import { ServiceSetup } from './utils/serviceSetup';
-import { Diagnostic } from 'vscode-languageserver-types';
+
+import { describe, it, before, beforeEach, afterEach } from 'node:test';
+import type { TestCustomSchemaProvider } from './utils/testHelper.js';
+import { SCHEMA_ID, setupLanguageService, setupSchemaIDTextDocument, getDiagnosticMessage } from './utils/testHelper.js';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import type { Diagnostic } from 'vscode-languageserver-types';
 import { expect } from 'chai';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
-import { ValidationHandler } from '../src/languageserver/handlers/validationHandlers';
-import { KUBERNETES_SCHEMA_URL } from '../src/languageservice/utils/schemaUrls';
-import { JSONSchema } from '../src/languageservice/jsonSchema';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
+import type { ValidationHandler } from '../src/languageserver/handlers/validationHandlers.js';
+import { DEFAULT_KUBERNETES_SCHEMA_VERSION } from '../src/languageservice/utils/schemaUrls.js';
+import type { JSONSchema } from '../src/languageservice/jsonSchema.js';
 
 describe('Validation Tests', () => {
   let languageSettingsSetup: ServiceSetup;
   let validationHandler: ValidationHandler;
   let yamlSettings: SettingsState;
   let schemaProvider: TestCustomSchemaProvider;
+
+  const KUBERNETES_SCHEMA_URL = `https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/${DEFAULT_KUBERNETES_SCHEMA_VERSION}-standalone-strict/all.json`;
 
   const toContent = (data: unknown): string => JSON.stringify(data, null, 2);
 
@@ -1488,7 +1494,7 @@ describe('Validation Tests', () => {
       });
     });
 
-    describe('dynamic evalation inside nested refs', () => {
+    describe('dynamic evaluation inside nested refs', () => {
       const schema: JSONSchema = {
         $schema: 'https://json-schema.org/draft/2019-09/schema',
         $defs: {
@@ -2674,7 +2680,7 @@ unknown: 1
       schemaProvider.addSchema(SCHEMA_ID, root);
       const yaml = `x: A`;
       const result = await parseSetup(yaml);
-      expect(result.some((d) => /Problems loading reference/i.test(d.message))).to.eq(false);
+      expect(result.some((d) => /Problems loading reference/i.test(getDiagnosticMessage(d)))).to.eq(false);
       expect(result).to.have.length(1);
       expect(result[0].message).to.include('String is shorter than the minimum length of 2.');
     });
@@ -2705,7 +2711,7 @@ unknown: 1
       schemaProvider.addSchema(SCHEMA_ID, root);
       const yaml = `address:\n  zipCode: "123"`;
       const result = await parseSetup(yaml);
-      expect(result.some((d) => /Problems loading reference/i.test(d.message))).to.eq(false);
+      expect(result.some((d) => /Problems loading reference/i.test(getDiagnosticMessage(d)))).to.eq(false);
       expect(result[0].message).to.include('String is shorter than the minimum length of 5.');
     });
   });

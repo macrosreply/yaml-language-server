@@ -21,7 +21,7 @@ export const loadLibrary = (name: string, rootDir: string): string => {
       } else {
         content = '';
       }
-    } catch (e) {
+    } catch {
       console.log(`Unable to load library ${name}`);
       content = '';
     }

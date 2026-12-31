@@ -3,31 +3,34 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/* eslint-disable @typescript-eslint/no-var-requires */
+import { describe, it, before, beforeEach, afterEach } from 'node:test';
+
+import type { TestCustomSchemaProvider } from './utils/testHelper.js';
 import {
   caretPosition,
   SCHEMA_ID,
   setupLanguageService,
   setupSchemaIDTextDocument,
-  TestCustomSchemaProvider,
   toFsPath,
-} from './utils/testHelper';
-import * as assert from 'assert';
+  withoutRegionCompletions,
+} from './utils/testHelper.js';
+import assert from 'assert';
 import * as path from 'path';
-import { createExpectedCompletion } from './utils/verifyError';
-import { ServiceSetup } from './utils/serviceSetup';
-import {
-  CompletionItemKind,
-  CompletionList,
-  InsertTextFormat,
-  MarkupContent,
-  MarkupKind,
-  Position,
-} from 'vscode-languageserver-types';
+import { createExpectedCompletion } from './utils/verifyError.js';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import type { CompletionList, MarkupContent } from 'vscode-languageserver-types';
+import { CompletionItemKind, InsertTextFormat, MarkupKind, Position, Range, TextEdit } from 'vscode-languageserver-types';
 import { expect } from 'chai';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
-import { LanguageService } from '../src';
-import { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
+import type { LanguageService } from '../src/index.js';
+import type { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers.js';
+
+import requiredPropertiesSchema from './fixtures/testRequiredProperties.json' with { type: 'json' };
+import arrayMaxPropertiesSchema from './fixtures/testArrayMaxProperties.json' with { type: 'json' };
+import stringArraySchema from './fixtures/testStringArray.json' with { type: 'json' };
+import arrayIndentSchema from './fixtures/testArrayIndent.json' with { type: 'json' };
+import arrayCompletionSchema from './fixtures/testArrayCompletionSchema.json' with { type: 'json' };
 
 describe('Auto Completion Tests', () => {
   let languageSettingsSetup: ServiceSetup;
@@ -69,10 +72,12 @@ describe('Auto Completion Tests', () => {
     const testTextDocument = setupSchemaIDTextDocument(content);
     yamlSettings.documents = new TextDocumentTestManager();
     (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
-    return languageHandler.completionHandler({
-      position: testTextDocument.positionAt(position),
-      textDocument: testTextDocument,
-    });
+    return languageHandler
+      .completionHandler({
+        position: testTextDocument.positionAt(position),
+        textDocument: testTextDocument,
+      })
+      .then(withoutRegionCompletions);
   }
 
   afterEach(() => {
@@ -82,7 +87,7 @@ describe('Auto Completion Tests', () => {
 
   describe('YAML Completion Tests', function () {
     describe('JSON Schema Tests', function () {
-      it('Autocomplete on root without word', (done) => {
+      it('Autocomplete on root without word', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -92,21 +97,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = '';
-        const completion = parseSetup(content, 0);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('name', 'name: ', 0, 0, 0, 0, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 0);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('name', 'name: ', 0, 0, 0, 0, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete on root with partial word', (done) => {
+      it('Autocomplete on root with partial word', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -116,21 +117,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'na'; // len: 2
-        const completion = parseSetup(content, 2);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('name', 'name: ', 0, 0, 0, 2, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 2);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('name', 'name: ', 0, 0, 0, 2, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete on default value (without :)', (done) => {
+      it('Autocomplete on default value (without :)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -141,21 +138,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'name'; // len: 4
-        const completion = parseSetup(content, 10);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('name', 'name: ${1:yaml}', 0, 0, 0, 4, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 10);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('name', 'name: ${1:yaml}', 0, 0, 0, 4, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete on default value (without value content)', (done) => {
+      it('Autocomplete on default value (without value content)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -166,18 +159,14 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'name: '; // len: 6
-        const completion = parseSetup(content, 12);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('yaml', 'yaml', 0, 6, 0, 6, 12, 2, {
-                detail: 'Default value',
-              })
-            );
+        const result = await parseSetup(content, 12);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('yaml', 'yaml', 0, 6, 0, 6, 12, 2, {
+            detail: 'Default value',
           })
-          .then(done, done);
+        );
       });
 
       it('Autocomplete on default value with \\"', async () => {
@@ -222,7 +211,7 @@ describe('Auto Completion Tests', () => {
         );
       });
 
-      it('Autocomplete on default value (with value content)', (done) => {
+      it('Autocomplete on default value (with value content)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -233,21 +222,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'name: ya'; // len: 8
-        const completion = parseSetup(content, 15);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('yaml', 'yaml', 0, 6, 0, 8, 12, 2, {
-                detail: 'Default value',
-              })
-            );
+        const result = await parseSetup(content, 15);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('yaml', 'yaml', 0, 6, 0, 8, 12, 2, {
+            detail: 'Default value',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete on default value (with value content contains dash)', (done) => {
+      it('Autocomplete on default value (with value content contains dash)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -258,21 +243,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'name: yaml-';
-        const completion = parseSetup(content, content.length);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('yaml-language', 'yaml-language', 0, 6, 0, 11, 12, 2, {
-                detail: 'Default value',
-              })
-            );
+        const result = await parseSetup(content, content.length);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('yaml-language', 'yaml-language', 0, 6, 0, 11, 12, 2, {
+            detail: 'Default value',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete on boolean value (without value content)', (done) => {
+      it('Autocomplete on boolean value (without value content)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -282,27 +263,23 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'yaml: '; // len: 6
-        const completion = parseSetup(content, 11);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 2);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('true', 'true', 0, 6, 0, 6, 12, 2, {
-                documentation: '',
-              })
-            );
-            assert.deepEqual(
-              result.items[1],
-              createExpectedCompletion('false', 'false', 0, 6, 0, 6, 12, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 11);
+        assert.equal(result.items.length, 2);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('true', 'true', 0, 6, 0, 6, 12, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
+        assert.deepEqual(
+          result.items[1],
+          createExpectedCompletion('false', 'false', 0, 6, 0, 6, 12, 2, {
+            documentation: '',
+          })
+        );
       });
 
-      it('Autocomplete on boolean value with key of `null`', () => {
+      it('Autocomplete on boolean value with key of `null`', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -319,14 +296,12 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = ''; // len: 0
-        const completion = parseSetup(content, 0);
-        completion.then(function (result) {
-          expect(result.items.length).equal(1);
-          expect(result.items[0].insertText).equal('validation:\n  \\"null\\": ${1:false}');
-        });
+        const result = await parseSetup(content, 0);
+        expect(result.items.length).equal(1);
+        expect(result.items[0].insertText).equal("validation:\n  'null': ${1:false}");
       });
 
-      it('Autocomplete on boolean value (with value content)', (done) => {
+      it('Autocomplete on boolean value (with value content)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -336,27 +311,23 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'yaml: fal'; // len: 9
-        const completion = parseSetup(content, 11);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 2);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('true', 'true', 0, 6, 0, 9, 12, 2, {
-                documentation: '',
-              })
-            );
-            assert.deepEqual(
-              result.items[1],
-              createExpectedCompletion('false', 'false', 0, 6, 0, 9, 12, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 11);
+        assert.equal(result.items.length, 2);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('true', 'true', 0, 6, 0, 9, 12, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
+        assert.deepEqual(
+          result.items[1],
+          createExpectedCompletion('false', 'false', 0, 6, 0, 9, 12, 2, {
+            documentation: '',
+          })
+        );
       });
 
-      it('Autocomplete on number value (without value content)', (done) => {
+      it('Autocomplete on number value (without value content)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -367,21 +338,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'timeout: '; // len: 9
-        const completion = parseSetup(content, 9);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('60000', '60000', 0, 9, 0, 9, 12, 2, {
-                detail: 'Default value',
-              })
-            );
+        const result = await parseSetup(content, 9);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('60000', '60000', 0, 9, 0, 9, 12, 2, {
+            detail: 'Default value',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete on number value (with value content)', (done) => {
+      it('Autocomplete on number value (with value content)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -392,21 +359,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'timeout: 6'; // len: 10
-        const completion = parseSetup(content, 10);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('60000', '60000', 0, 9, 0, 10, 12, 2, {
-                detail: 'Default value',
-              })
-            );
+        const result = await parseSetup(content, 10);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('60000', '60000', 0, 9, 0, 10, 12, 2, {
+            detail: 'Default value',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete key in middle of file', (done) => {
+      it('Autocomplete key in middle of file', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -422,21 +385,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'scripts:\n  |s|ample'; // len: 17, pos: 11
-        const completion = parseSetup(content);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('sample', 'sample: ${1:test}', 1, 2, 1, 8, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('sample', 'sample: ${1:test}', 1, 2, 1, 8, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete key with default value in middle of file', (done) => {
+      it('Autocomplete key with default value in middle of file', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -452,18 +411,14 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'scripts:\n  |s|am'; // len: 14, pos: 11
-        const completion = parseSetup(content);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('sample', 'sample: ${1:test}', 1, 2, 1, 5, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('sample', 'sample: ${1:test}', 1, 2, 1, 5, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
       it('Autocomplete without default value - not required', async () => {
@@ -528,7 +483,7 @@ describe('Auto Completion Tests', () => {
         );
       });
 
-      it('Autocomplete second key in middle of file', (done) => {
+      it('Autocomplete second key in middle of file', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -548,21 +503,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'scripts:\n  sample: test\n  myOth|e|r'; // len: 33, pos: 31
-        const completion = parseSetup(content);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('myOtherSample', 'myOtherSample: ${1:test}', 2, 2, 2, 9, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('myOtherSample', 'myOtherSample: ${1:test}', 2, 2, 2, 9, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete does not happen right after key object', (done) => {
+      it('Autocomplete does not happen right after key object', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -573,15 +524,11 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'timeout:'; // len: 8
-        const completion = parseSetup(content, 9);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 0);
-          })
-          .then(done, done);
+        const result = await parseSetup(content, 9);
+        assert.equal(result.items.length, 0);
       });
 
-      it('Autocomplete does not happen right after : under an object', (done) => {
+      it('Autocomplete does not happen right after : under an object', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -601,15 +548,11 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'scripts:\n  sample:'; // len: 18
-        const completion = parseSetup(content, 21);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 0);
-          })
-          .then(done, done);
+        const result = await parseSetup(content, 21);
+        assert.equal(result.items.length, 0);
       });
 
-      it('Autocomplete with defaultSnippet markdown', (done) => {
+      it('Autocomplete with defaultSnippet markdown', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -627,17 +570,13 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'scripts: ';
-        const completion = parseSetup(content, content.length);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.equal(result.items[0].insertText, '\n  myOtherSample:');
-            assert.equal((result.items[0].documentation as MarkupContent).value, 'snippet\n```yaml\nmyOtherSample:\n```\n');
-          })
-          .then(done, done);
+        const result = await parseSetup(content, content.length);
+        assert.equal(result.items.length, 1);
+        assert.equal(result.items[0].insertText, '\n  myOtherSample:');
+        assert.equal((result.items[0].documentation as MarkupContent).value, 'snippet\n```yaml\nmyOtherSample:\n```\n');
       });
 
-      it('Autocomplete on multi yaml documents in a single file on root', (done) => {
+      it('Autocomplete on multi yaml documents in a single file on root', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -648,21 +587,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = '---\ntimeout: 10\n...\n---\n...'; // len: 27
-        const completion = parseSetup(content, 28);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('timeout', 'timeout: ${1:60000}', 4, 0, 4, 3, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 28);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('timeout', 'timeout: ${1:60000}', 4, 0, 4, 3, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocomplete on multi yaml documents in a single file on scalar', (done) => {
+      it('Autocomplete on multi yaml documents in a single file on scalar', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -673,21 +608,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = '---\ntimeout: 10\n...\n---\nti|m|e \n...'; // len: 33, pos: 26
-        const completion = parseSetup(content);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('timeout', 'timeout: ${1:60000}', 4, 0, 4, 4, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('timeout', 'timeout: ${1:60000}', 4, 0, 4, 4, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocompletion has no results on value when they are not available', (done) => {
+      it('Autocompletion has no results on value when they are not available', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -697,15 +628,11 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'time: '; // len: 6
-        const completion = parseSetup(content, 6);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 0);
-          })
-          .then(done, done);
+        const result = await parseSetup(content, 6);
+        assert.equal(result.items.length, 0);
       });
 
-      it('Test that properties that have multiple types get auto completed properly', (done) => {
+      it('Test that properties that have multiple types get auto completed properly', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -716,18 +643,14 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'scripts: '; // len: 9
-        const completion = parseSetup(content, 9);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 3);
-            assert.equal(result.items[0].label, 'test');
-            assert.equal(result.items[1].label, 'false');
-            assert.equal(result.items[2].label, 'true');
-          })
-          .then(done, done);
+        const result = await parseSetup(content, 9);
+        assert.equal(result.items.length, 3);
+        assert.equal(result.items[0].label, 'test');
+        assert.equal(result.items[1].label, 'false');
+        assert.equal(result.items[2].label, 'true');
       });
 
-      it('Test that properties that have multiple enums get auto completed properly', (done) => {
+      it('Test that properties that have multiple enums get auto completed properly', async () => {
         const schema = {
           definitions: {
             ImageBuild: {
@@ -760,162 +683,128 @@ describe('Auto Completion Tests', () => {
         };
         schemaProvider.addSchema(SCHEMA_ID, schema);
         const content = 'kind: '; // len: 6
-        const validator = parseSetup(content, 6);
-        validator
-          .then(function (result) {
-            assert.equal(result.items.length, 4);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('ImageBuild', 'ImageBuild', 0, 6, 0, 6, 12, 2, {
-                documentation: undefined,
-              })
-            );
-            assert.deepEqual(
-              result.items[1],
-              createExpectedCompletion('ImageBuilder', 'ImageBuilder', 0, 6, 0, 6, 12, 2, {
-                documentation: undefined,
-              })
-            );
-            assert.deepEqual(
-              result.items[2],
-              createExpectedCompletion('ImageStream', 'ImageStream', 0, 6, 0, 6, 12, 2, {
-                documentation: undefined,
-              })
-            );
-            assert.deepEqual(
-              result.items[3],
-              createExpectedCompletion('ImageStreamBuilder', 'ImageStreamBuilder', 0, 6, 0, 6, 12, 2, {
-                documentation: undefined,
-              })
-            );
+        const result = await parseSetup(content, 6);
+        assert.equal(result.items.length, 4);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('ImageBuild', 'ImageBuild', 0, 6, 0, 6, 12, 2, {
+            documentation: undefined,
           })
-          .then(done, done);
+        );
+        assert.deepEqual(
+          result.items[1],
+          createExpectedCompletion('ImageBuilder', 'ImageBuilder', 0, 6, 0, 6, 12, 2, {
+            documentation: undefined,
+          })
+        );
+        assert.deepEqual(
+          result.items[2],
+          createExpectedCompletion('ImageStream', 'ImageStream', 0, 6, 0, 6, 12, 2, {
+            documentation: undefined,
+          })
+        );
+        assert.deepEqual(
+          result.items[3],
+          createExpectedCompletion('ImageStreamBuilder', 'ImageStreamBuilder', 0, 6, 0, 6, 12, 2, {
+            documentation: undefined,
+          })
+        );
       });
 
-      it('Insert required attributes at correct level', (done) => {
-        const schema = require(path.join(__dirname, './fixtures/testRequiredProperties.json'));
-        schemaProvider.addSchema(SCHEMA_ID, schema);
+      it('Insert required attributes at correct level', async () => {
+        schemaProvider.addSchema(SCHEMA_ID, requiredPropertiesSchema);
         const content = '- top:\n    prop1: demo\n- ';
-        const completion = parseSetup(content, content.length);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('top', 'top:\n      prop1: ', 2, 2, 2, 2, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, content.length);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('top', 'top:\n      prop1: ', 2, 2, 2, 2, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Insert required attributes at correct level even on first element', (done) => {
-        const schema = require(path.join(__dirname, './fixtures/testRequiredProperties.json'));
-        schemaProvider.addSchema(SCHEMA_ID, schema);
+      it('Insert required attributes at correct level even on first element', async () => {
+        schemaProvider.addSchema(SCHEMA_ID, requiredPropertiesSchema);
         const content = '- ';
-        const completion = parseSetup(content, content.length);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('top', 'top:\n    prop1: ', 0, 2, 0, 2, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, content.length);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('top', 'top:\n    prop1: ', 0, 2, 0, 2, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Provide the 3 types when none provided', (done) => {
-        const schema = require(path.join(__dirname, './fixtures/testArrayMaxProperties.json'));
-        schemaProvider.addSchema(SCHEMA_ID, schema);
+      it('Provide the 3 types when none provided', async () => {
+        schemaProvider.addSchema(SCHEMA_ID, arrayMaxPropertiesSchema);
         const content = '- ';
-        const completion = parseSetup(content, content.length);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 3);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('prop1', 'prop1: ', 0, 2, 0, 2, 10, 2, {
-                documentation: '',
-              })
-            );
-            assert.deepEqual(
-              result.items[1],
-              createExpectedCompletion('prop2', 'prop2: ', 0, 2, 0, 2, 10, 2, {
-                documentation: '',
-              })
-            );
-            assert.deepEqual(
-              result.items[2],
-              createExpectedCompletion('prop3', 'prop3: ', 0, 2, 0, 2, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, content.length);
+        assert.equal(result.items.length, 3);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('prop1', 'prop1: ', 0, 2, 0, 2, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
+        assert.deepEqual(
+          result.items[1],
+          createExpectedCompletion('prop2', 'prop2: ', 0, 2, 0, 2, 10, 2, {
+            documentation: '',
+          })
+        );
+        assert.deepEqual(
+          result.items[2],
+          createExpectedCompletion('prop3', 'prop3: ', 0, 2, 0, 2, 10, 2, {
+            documentation: '',
+          })
+        );
       });
 
-      it('Provide the 2 types when one is provided', (done) => {
-        const schema = require(path.join(__dirname, './fixtures/testArrayMaxProperties.json'));
-        schemaProvider.addSchema(SCHEMA_ID, schema);
+      it('Provide the 2 types when one is provided', async () => {
+        schemaProvider.addSchema(SCHEMA_ID, arrayMaxPropertiesSchema);
         const content = '- prop1:\n  ';
-        const completion = parseSetup(content, content.length);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 2);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('prop2', 'prop2: ', 1, 2, 1, 2, 10, 2, {
-                documentation: '',
-              })
-            );
-            assert.deepEqual(
-              result.items[1],
-              createExpectedCompletion('prop3', 'prop3: ', 1, 2, 1, 2, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, content.length);
+        assert.equal(result.items.length, 2);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('prop2', 'prop2: ', 1, 2, 1, 2, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
+        assert.deepEqual(
+          result.items[1],
+          createExpectedCompletion('prop3', 'prop3: ', 1, 2, 1, 2, 10, 2, {
+            documentation: '',
+          })
+        );
       });
 
-      it('Provide the 2 types when one is provided and the second is typed', (done) => {
-        const schema = require(path.join(__dirname, './fixtures/testArrayMaxProperties.json'));
-        schemaProvider.addSchema(SCHEMA_ID, schema);
+      it('Provide the 2 types when one is provided and the second is typed', async () => {
+        schemaProvider.addSchema(SCHEMA_ID, arrayMaxPropertiesSchema);
         const content = '- prop1:\n  p';
-        const completion = parseSetup(content, content.length);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 2);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('prop2', 'prop2: ', 1, 2, 1, 3, 10, 2, {
-                documentation: '',
-              })
-            );
-            assert.deepEqual(
-              result.items[1],
-              createExpectedCompletion('prop3', 'prop3: ', 1, 2, 1, 3, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, content.length);
+        assert.equal(result.items.length, 2);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('prop2', 'prop2: ', 1, 2, 1, 3, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
+        assert.deepEqual(
+          result.items[1],
+          createExpectedCompletion('prop3', 'prop3: ', 1, 2, 1, 3, 10, 2, {
+            documentation: '',
+          })
+        );
       });
 
-      it('Provide no completion when maxProperties reached', (done) => {
-        const schema = require(path.join(__dirname, './fixtures/testArrayMaxProperties.json'));
-        schemaProvider.addSchema(SCHEMA_ID, schema);
+      it('Provide no completion when maxProperties reached', async () => {
+        schemaProvider.addSchema(SCHEMA_ID, arrayMaxPropertiesSchema);
         const content = '- prop1:\n  prop2:\n  ';
-        const completion = parseSetup(content, content.length);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 0);
-          })
-          .then(done, done);
+        const result = await parseSetup(content, content.length);
+        assert.equal(result.items.length, 0);
       });
 
       it('Autocompletion should escape @', async () => {
@@ -932,7 +821,7 @@ describe('Auto Completion Tests', () => {
         const completion = await parseSetup(content, 0);
         expect(completion.items.length).to.be.equal(1);
         expect(completion.items[0]).to.deep.equal(
-          createExpectedCompletion('@type', '"@type": ${1:foo}', 0, 0, 0, 0, 10, 2, {
+          createExpectedCompletion('@type', "'@type': ${1:foo}", 0, 0, 0, 0, 10, 2, {
             documentation: '',
           })
         );
@@ -957,7 +846,7 @@ describe('Auto Completion Tests', () => {
         const completion = await parseSetup(content, 0);
         expect(completion.items.length).to.be.equal(1);
         expect(completion.items[0]).to.deep.equal(
-          createExpectedCompletion('test: colon', '"test: colon":\n  ', 0, 0, 0, 0, 10, 2, {
+          createExpectedCompletion('test: colon', "'test: colon':\n  ", 0, 0, 0, 0, 10, 2, {
             documentation: '',
           })
         );
@@ -1047,19 +936,14 @@ describe('Auto Completion Tests', () => {
     });
 
     describe('Array Specific Tests', function () {
-      it('Should insert empty array item', (done) => {
-        const schema = require(path.join(__dirname, './fixtures/testStringArray.json'));
-        schemaProvider.addSchema(SCHEMA_ID, schema);
+      it('Should insert empty array item', async () => {
+        schemaProvider.addSchema(SCHEMA_ID, stringArraySchema);
         const content = 'fooBa'; // len: 5
-        const completion = parseSetup(content, content.lastIndexOf('Ba') + 2); // pos: 3+2
-        completion
-          .then(function (result) {
-            assert.strictEqual('fooBar:\n  - ${1}', result.items[0].insertText);
-          })
-          .then(done, done);
+        const result = await parseSetup(content, content.lastIndexOf('Ba') + 2); // pos: 3+2
+        assert.strictEqual('fooBar:\n  - ${1}', result.items[0].insertText);
       });
 
-      it('Array autocomplete without word and extra space', (done) => {
+      it('Array autocomplete without word and extra space', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1077,21 +961,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'authors:\n  - '; // len: 13
-        const completion = parseSetup(content, 14);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('name', 'name: ', 1, 4, 1, 4, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 14);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('name', 'name: ', 1, 4, 1, 4, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Array autocomplete without word and autocompletion beside -', (done) => {
+      it('Array autocomplete without word and autocompletion beside -', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1109,21 +989,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'authors:\n  -'; // len: 12
-        const completion = parseSetup(content, 13);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('name', ' name: ', 1, 3, 1, 3, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 13);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('name', ' name: ', 1, 3, 1, 3, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Array autocomplete without word on space before array symbol', (done) => {
+      it('Array autocomplete without word on space before array symbol', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1144,21 +1020,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'authors:\n  - name: test\n  '; // len: 26
-        const completion = parseSetup(content, 26);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('- (array item) object', '- ', 2, 2, 2, 2, 9, 2, {
-                documentation: { kind: 'markdown', value: 'Create an item of an array type `object`\n ```\n- \n```' },
-              })
-            );
+        const result = await parseSetup(content, 26);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('- (array item) object', '- ', 2, 2, 2, 2, 9, 2, {
+            documentation: { kind: 'markdown', value: 'Create an item of an array type `object`\n ```\n- \n```' },
           })
-          .then(done, done);
+        );
       });
 
-      it('Array autocomplete on empty node with array from schema', (done) => {
+      it('Array autocomplete on empty node with array from schema', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1179,21 +1051,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'authors:\n'; // len: 9
-        const completion = parseSetup(content, 9);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('- (array item) object', '- ', 1, 0, 1, 0, 9, 2, {
-                documentation: { kind: 'markdown', value: 'Create an item of an array type `object`\n ```\n- \n```' },
-              })
-            );
+        const result = await parseSetup(content, 9);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('- (array item) object', '- ', 1, 0, 1, 0, 9, 2, {
+            documentation: { kind: 'markdown', value: 'Create an item of an array type `object`\n ```\n- \n```' },
           })
-          .then(done, done);
+        );
       });
 
-      it('Array autocomplete with letter', (done) => {
+      it('Array autocomplete with letter', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1211,21 +1079,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'authors:\n  - n'; // len: 14
-        const completion = parseSetup(content, 14);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('name', 'name: ', 1, 4, 1, 5, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 14);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('name', 'name: ', 1, 4, 1, 5, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Array autocomplete without word (second item)', (done) => {
+      it('Array autocomplete without word (second item)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1246,21 +1110,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'authors:\n  - name: test\n    '; // len: 28
-        const completion = parseSetup(content, 32);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('email', 'email: ', 2, 4, 2, 4, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 32);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('email', 'email: ', 2, 4, 2, 4, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Array autocomplete with letter (second item)', (done) => {
+      it('Array autocomplete with letter (second item)', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1281,21 +1141,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'authors:\n  - name: test\n   | |e'; // len: 29, pos: 27
-        const completion = parseSetup(content);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('email', 'email: ', 2, 3, 2, 3, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('email', 'email: ', 2, 3, 2, 3, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocompletion after array', (done) => {
+      it('Autocompletion after array', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1319,21 +1175,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'authors:\n  - name: test\n'; // len: 24
-        const completion = parseSetup(content, 24);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('load', 'load: ', 2, 0, 2, 0, 10, 2, {
-                documentation: '',
-              })
-            );
+        const result = await parseSetup(content, 24);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('load', 'load: ', 2, 0, 2, 0, 10, 2, {
+            documentation: '',
           })
-          .then(done, done);
+        );
       });
 
-      it('Autocompletion after array with depth - no indent', (done) => {
+      it('Autocompletion after array with depth - no indent', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1361,19 +1213,15 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'archive:\n  exclude:\n    - name: test\n|\n|'; // len: 38, pos: 37
-        const completion = parseSetup(content); //don't test on the last row
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            const expectedCompletion = createExpectedCompletion('include', 'include: ${1:test}', 3, 0, 3, 0, 10, 2, {
-              documentation: '',
-            });
-            assert.deepEqual(result.items[0], expectedCompletion);
-          })
-          .then(done, done);
+        const result = await parseSetup(content); //don't test on the last row
+        assert.equal(result.items.length, 1);
+        const expectedCompletion = createExpectedCompletion('include', 'include: ${1:test}', 3, 0, 3, 0, 10, 2, {
+          documentation: '',
+        });
+        assert.deepEqual(result.items[0], expectedCompletion);
       });
 
-      it('Autocompletion after array with depth - indent', (done) => {
+      it('Autocompletion after array with depth - indent', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1400,21 +1248,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'archive:\n  exclude:\n    - nam\n    | |'; // len: 35, pos: 34
-        const completion = parseSetup(content);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('- (array item) object', '- name: ${1:test}', 3, 4, 3, 5, 9, 2, {
-                documentation: { kind: 'markdown', value: 'Create an item of an array type `object`\n ```\n- name: test\n```' },
-              })
-            );
+        const result = await parseSetup(content);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('- (array item) object', '- name: ${1:test}', 3, 4, 3, 5, 9, 2, {
+            documentation: { kind: 'markdown', value: 'Create an item of an array type `object`\n ```\n- name: test\n```' },
           })
-          .then(done, done);
+        );
       });
 
-      it('Array of enum autocomplete without word on array symbol', (done) => {
+      it('Array of enum autocomplete without word on array symbol', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1427,21 +1271,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'references:\n  -'; // len: 15
-        const completion = parseSetup(content, 29);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('Test', ' Test', 1, 3, 1, 3, 12, 2, {
-                documentation: undefined,
-              })
-            );
+        const result = await parseSetup(content, 29);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('Test', ' Test', 1, 3, 1, 3, 12, 2, {
+            documentation: undefined,
           })
-          .then(done, done);
+        );
       });
 
-      it('Array of enum autocomplete without word', (done) => {
+      it('Array of enum autocomplete without word', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1454,21 +1294,17 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'references:\n  - '; // len: 16
-        const completion = parseSetup(content, 30);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('Test', 'Test', 1, 4, 1, 4, 12, 2, {
-                documentation: undefined,
-              })
-            );
+        const result = await parseSetup(content, 30);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('Test', 'Test', 1, 4, 1, 4, 12, 2, {
+            documentation: undefined,
           })
-          .then(done, done);
+        );
       });
 
-      it('Array of enum autocomplete with letter', (done) => {
+      it('Array of enum autocomplete with letter', async () => {
         schemaProvider.addSchema(SCHEMA_ID, {
           type: 'object',
           properties: {
@@ -1481,18 +1317,14 @@ describe('Auto Completion Tests', () => {
           },
         });
         const content = 'references:\n  - T'; // len: 17
-        const completion = parseSetup(content, 31);
-        completion
-          .then(function (result) {
-            assert.equal(result.items.length, 1);
-            assert.deepEqual(
-              result.items[0],
-              createExpectedCompletion('Test', 'Test', 1, 4, 1, 5, 12, 2, {
-                documentation: undefined,
-              })
-            );
+        const result = await parseSetup(content, 31);
+        assert.equal(result.items.length, 1);
+        assert.deepEqual(
+          result.items[0],
+          createExpectedCompletion('Test', 'Test', 1, 4, 1, 5, 12, 2, {
+            documentation: undefined,
           })
-          .then(done, done);
+        );
       });
 
       it('Array of objects autocomplete with 4 space indentation check', async () => {
@@ -1718,7 +1550,7 @@ describe('Auto Completion Tests', () => {
         });
         // For some reason, this gets inserted at the cursor (char 4)
         // It should be inserted at char 2
-        xit('Next line const no :', async () => {
+        it.skip('Next line const no :', async () => {
           const content = 'test:\n  - constProp\n    ';
           const result = await parseSetup(content, content.length);
           expect(result.items.length).to.be.equal(1);
@@ -1857,7 +1689,7 @@ describe('Auto Completion Tests', () => {
   });
 
   describe('JSON Schema 7 Specific Tests', function () {
-    it('Autocomplete works with examples', (done) => {
+    it('Autocomplete works with examples', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
         type: 'object',
         properties: {
@@ -1869,23 +1701,19 @@ describe('Auto Completion Tests', () => {
         },
       });
       const content = 'foodItems: '; // len: 11
-      const completion = parseSetup(content, 12);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 3);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion('Carrot', 'Carrot', 0, 11, 0, 11, 12, 2, {
-              detail: 'Default value',
-            })
-          );
-          assert.deepEqual(result.items[1], createExpectedCompletion('Apple', 'Apple', 0, 11, 0, 11, 12, 2, {}));
-          assert.deepEqual(result.items[2], createExpectedCompletion('Banana', 'Banana', 0, 11, 0, 11, 12, 2, {}));
+      const result = await parseSetup(content, 12);
+      assert.equal(result.items.length, 3);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion('Carrot', 'Carrot', 0, 11, 0, 11, 12, 2, {
+          detail: 'Default value',
         })
-        .then(done, done);
+      );
+      assert.deepEqual(result.items[1], createExpectedCompletion('Apple', 'Apple', 0, 11, 0, 11, 12, 2, {}));
+      assert.deepEqual(result.items[2], createExpectedCompletion('Banana', 'Banana', 0, 11, 0, 11, 12, 2, {}));
     });
 
-    it('Autocomplete works with const', (done) => {
+    it('Autocomplete works with const', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
         type: 'object',
         properties: {
@@ -1895,20 +1723,16 @@ describe('Auto Completion Tests', () => {
         },
       });
       const content = 'fruit: Ap|p|'; // len: 10, pos: 9
-      const completion = parseSetup(content);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 1);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion('Apple', 'Apple', 0, 7, 0, 10, 12, 2, {
-              documentation: undefined,
-            })
-          );
+      const result = await parseSetup(content);
+      assert.equal(result.items.length, 1);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion('Apple', 'Apple', 0, 7, 0, 10, 12, 2, {
+          documentation: undefined,
         })
-        .then(done, done);
+      );
     });
-    it('Autocomplete should suggest prop with const value', (done) => {
+    it('Autocomplete should suggest prop with const value', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
         type: 'object',
         properties: {
@@ -1918,18 +1742,14 @@ describe('Auto Completion Tests', () => {
         },
       });
       const content = '';
-      const completion = parseSetup(content, 0);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 1);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion('fruit', 'fruit: Apple', 0, 0, 0, 0, 10, 2, {
-              documentation: '',
-            })
-          );
+      const result = await parseSetup(content, 0);
+      assert.equal(result.items.length, 1);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion('fruit', 'fruit: Apple', 0, 0, 0, 0, 10, 2, {
+          documentation: '',
         })
-        .then(done, done);
+      );
     });
     it('Should insert quotation value if there is special char', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
@@ -1946,7 +1766,7 @@ describe('Auto Completion Tests', () => {
 
       expect(completion.items.length).equal(1);
       expect(completion.items[0]).to.deep.equal(
-        createExpectedCompletion('"@test"', '"@test"', 0, 6, 0, 6, 12, 2, {
+        createExpectedCompletion("'@test'", "'@test'", 0, 6, 0, 6, 12, 2, {
           documentation: undefined,
         })
       );
@@ -1954,82 +1774,65 @@ describe('Auto Completion Tests', () => {
   });
 
   describe('Indentation Specific Tests', function () {
-    it('Indent should be considered with position relative to slash', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayIndent.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Indent should be considered with position relative to slash', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayIndentSchema);
       const content = 'install:\n  - he'; // len: 15
-      const completion = parseSetup(content, content.lastIndexOf('he') + 2); // pos: 13+2
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 2);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion('helm', 'helm:\n    name: ', 1, 4, 1, 6, 10, 2, {
-              documentation: '',
-            })
-          );
+      const result = await parseSetup(content, content.lastIndexOf('he') + 2); // pos: 13+2
+      assert.equal(result.items.length, 2);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion('helm', 'helm:\n    name: ', 1, 4, 1, 6, 10, 2, {
+          documentation: '',
         })
-        .then(done, done);
+      );
     });
 
-    it('Large indent should be considered with position relative to slash', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayIndent.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Large indent should be considered with position relative to slash', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayIndentSchema);
       const content = 'install:\n -            he'; // len: 25
-      const completion = parseSetup(content, content.lastIndexOf('he') + 2); // pos: 23+2
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 2);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion('helm', 'helm:\n               name: ', 1, 14, 1, 16, 10, 2, {
-              documentation: '',
-            })
-          );
+      const result = await parseSetup(content, content.lastIndexOf('he') + 2); // pos: 23+2
+      assert.equal(result.items.length, 2);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion('helm', 'helm:\n               name: ', 1, 14, 1, 16, 10, 2, {
+          documentation: '',
         })
-        .then(done, done);
+      );
     });
 
-    it('Tab indent should be considered with position relative to slash', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayIndent.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Tab indent should be considered with position relative to slash', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayIndentSchema);
       const content = 'install:\n -\t             he'; // len: 27
-      const completion = parseSetup(content, content.lastIndexOf('he') + 2); // pos: 25+2
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 2);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion('helm', 'helm:\n \t               name: ', 1, 16, 1, 18, 10, 2, {
-              documentation: '',
-            })
-          );
+      const result = await parseSetup(content, content.lastIndexOf('he') + 2); // pos: 25+2
+      assert.equal(result.items.length, 2);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion('helm', 'helm:\n \t               name: ', 1, 16, 1, 18, 10, 2, {
+          documentation: '',
         })
-        .then(done, done);
+      );
     });
   });
 
   describe('Yaml schema defined in file', function () {
-    const uri = toFsPath(path.join(__dirname, './fixtures/testArrayMaxProperties.json'));
+    const uri = toFsPath(path.join(import.meta.dirname, './fixtures/testArrayMaxProperties.json'));
 
-    it('Provide completion from schema declared in file', (done) => {
+    it('Provide completion from schema declared in file', async () => {
       const content = `# yaml-language-server: $schema=${uri}\n- `;
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 3);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 3);
     });
 
-    it('Provide completion from schema declared in file with several attributes', (done) => {
+    it('Provide completion from schema declared in file with $schema: format', async () => {
+      const content = `# $schema: ${uri}\n- `;
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 3);
+    });
+
+    it('Provide completion from schema declared in file with several attributes', async () => {
       const content = `# yaml-language-server: $schema=${uri} anothermodeline=value\n- `;
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 3);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 3);
     });
 
     it('Provide completion from schema declared in file with several documents', async () => {
@@ -2044,7 +1847,7 @@ describe('Auto Completion Tests', () => {
 
     it('should handle absolute path', async () => {
       const documentContent = `# yaml-language-server: $schema=${path.join(
-        __dirname,
+        import.meta.dirname,
         './fixtures/testArrayMaxProperties.json'
       )} anothermodeline=value\n- `; // len: 142
       const content = `${documentContent}|\n|---\n- `; // len: 149, pos: 142
@@ -2055,7 +1858,7 @@ describe('Auto Completion Tests', () => {
     it('should handle relative path', async () => {
       const documentContent = `# yaml-language-server: $schema=./fixtures/testArrayMaxProperties.json anothermodeline=value\n- `; // 95
       const content = `${documentContent}\n---\n- `;
-      const testTextDocument = setupSchemaIDTextDocument(content, path.join(__dirname, 'test.yaml'));
+      const testTextDocument = setupSchemaIDTextDocument(content, path.join(import.meta.dirname, 'test.yaml'));
       yamlSettings.documents = new TextDocumentTestManager();
       (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
       const result = await languageHandler.completionHandler({
@@ -2068,19 +1871,21 @@ describe('Auto Completion Tests', () => {
     const inlineSchemaLabel = 'Inline schema';
 
     it('should provide modeline completion on first character with no schema associated and no modeline yet', async () => {
-      const testTextDocument = setupSchemaIDTextDocument('', path.join(__dirname, 'test.yaml'));
+      const testTextDocument = setupSchemaIDTextDocument('', path.join(import.meta.dirname, 'test.yaml'));
       yamlSettings.documents = new TextDocumentTestManager();
       (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
-      const result = await languageHandler.completionHandler({
-        position: testTextDocument.positionAt(0),
-        textDocument: testTextDocument,
-      });
+      const result = withoutRegionCompletions(
+        await languageHandler.completionHandler({
+          position: testTextDocument.positionAt(0),
+          textDocument: testTextDocument,
+        })
+      );
       assert.strictEqual(result.items.length, 1, `Expecting 1 item in completion but found ${result.items.length}`);
       assert.strictEqual(result.items[0].label, inlineSchemaLabel);
     });
 
     it('should not provide modeline completion on first character when schema is associated', async () => {
-      const specificSchemaId = path.join(__dirname, 'test.yaml');
+      const specificSchemaId = path.join(import.meta.dirname, 'test.yaml');
       const testTextDocument = setupSchemaIDTextDocument('', specificSchemaId);
       schemaProvider.addSchema(specificSchemaId, {
         type: 'object',
@@ -2092,16 +1897,18 @@ describe('Auto Completion Tests', () => {
       });
       yamlSettings.documents = new TextDocumentTestManager();
       (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
-      const result = await languageHandler.completionHandler({
-        position: testTextDocument.positionAt(0),
-        textDocument: testTextDocument,
-      });
+      const result = withoutRegionCompletions(
+        await languageHandler.completionHandler({
+          position: testTextDocument.positionAt(0),
+          textDocument: testTextDocument,
+        })
+      );
       assert.strictEqual(result.items.length, 1, `Expecting 1 item in completion but found ${result.items.length}`);
       assert.notStrictEqual(result.items[0].label, inlineSchemaLabel);
     });
 
     it('should not provide modeline completion on first character when modeline already present', async () => {
-      const testTextDocument = setupSchemaIDTextDocument('# yaml-language-server:', path.join(__dirname, 'test.yaml'));
+      const testTextDocument = setupSchemaIDTextDocument('# yaml-language-server:', path.join(import.meta.dirname, 'test.yaml'));
       yamlSettings.documents = new TextDocumentTestManager();
       (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
       const result = await languageHandler.completionHandler({
@@ -2113,7 +1920,7 @@ describe('Auto Completion Tests', () => {
 
     it('should provide schema id completion in modeline', async () => {
       const modeline = '# yaml-language-server: $schema=';
-      const testTextDocument = setupSchemaIDTextDocument(modeline, path.join(__dirname, 'test.yaml'));
+      const testTextDocument = setupSchemaIDTextDocument(modeline, path.join(import.meta.dirname, 'test.yaml'));
       yamlSettings.documents = new TextDocumentTestManager();
       (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
       const result = await languageHandler.completionHandler({
@@ -2121,12 +1928,12 @@ describe('Auto Completion Tests', () => {
         textDocument: testTextDocument,
       });
       assert.strictEqual(result.items.length, 1, `Expecting 1 item in completion but found ${result.items.length}`);
-      assert.strictEqual(result.items[0].label, 'http://google.com');
+      assert.strictEqual(result.items[0].label, 'http://google.com/');
     });
 
     it('should provide schema id completion in modeline for any line', async () => {
       const modeline = 'foo:\n  bar\n# yaml-language-server: $schema=';
-      const testTextDocument = setupSchemaIDTextDocument(modeline, path.join(__dirname, 'test.yaml'));
+      const testTextDocument = setupSchemaIDTextDocument(modeline, path.join(import.meta.dirname, 'test.yaml'));
       yamlSettings.documents = new TextDocumentTestManager();
       (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
       const result = await languageHandler.completionHandler({
@@ -2134,7 +1941,7 @@ describe('Auto Completion Tests', () => {
         textDocument: testTextDocument,
       });
       assert.strictEqual(result.items.length, 1, `Expecting 1 item in completion but found ${result.items.length}`);
-      assert.strictEqual(result.items[0].label, 'http://google.com');
+      assert.strictEqual(result.items[0].label, 'http://google.com/');
     });
   });
 
@@ -2227,7 +2034,7 @@ describe('Auto Completion Tests', () => {
       );
     });
 
-    it('Object completion', (done) => {
+    it('Object completion', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
         type: 'object',
         properties: {
@@ -2241,21 +2048,17 @@ describe('Auto Completion Tests', () => {
       });
 
       const content = 'env: '; // len: 5
-      const completion = parseSetup(content, 5);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 1);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion('Default value', '\n  ${1:KEY}: ${2:VALUE}\n', 0, 5, 0, 5, 9, 2, {
-              detail: 'Default value',
-            })
-          );
+      const result = await parseSetup(content, 5);
+      assert.equal(result.items.length, 1);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion('Default value', '\n  ${1:KEY}: ${2:VALUE}\n', 0, 5, 0, 5, 9, 2, {
+          detail: 'Default value',
         })
-        .then(done, done);
+      );
     });
 
-    it('Complex default object completion', (done) => {
+    it('Complex default object completion', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
         type: 'object',
         properties: {
@@ -2273,28 +2076,24 @@ describe('Auto Completion Tests', () => {
       });
 
       const content = 'env: '; // len: 5
-      const completion = parseSetup(content, 5);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 1);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion(
-              'Default value',
-              '\n  ${1:KEY}: ${2:VALUE}\n  ${3:KEY2}:\n    ${4:TEST}: ${5:TEST2}\n  ${6:KEY3}:\n    - ${7:Test}\n    - ${8:Test2}\n',
-              0,
-              5,
-              0,
-              5,
-              9,
-              2,
-              {
-                detail: 'Default value',
-              }
-            )
-          );
-        })
-        .then(done, done);
+      const result = await parseSetup(content, 5);
+      assert.equal(result.items.length, 1);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion(
+          'Default value',
+          '\n  ${1:KEY}: ${2:VALUE}\n  ${3:KEY2}:\n    ${4:TEST}: ${5:TEST2}\n  ${6:KEY3}:\n    - ${7:Test}\n    - ${8:Test2}\n',
+          0,
+          5,
+          0,
+          5,
+          9,
+          2,
+          {
+            detail: 'Default value',
+          }
+        )
+      );
     });
 
     it('should handle array schema without items', async () => {
@@ -2391,6 +2190,146 @@ describe('Auto Completion Tests', () => {
       expect(envItem.textEdit.newText).equal('env: ${1:1}');
     });
 
+    it('should use array property default when completing array property', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          'foo-default-outside': {
+            type: 'array',
+            default: ['foo-default-outside'],
+            items: {
+              type: 'string',
+            },
+          },
+        },
+        required: ['foo-default-outside'],
+      });
+
+      const completion = await parseSetup('foo', 3);
+
+      const defaultOutside = completion.items.find((i) => i.label === 'foo-default-outside');
+      expect(defaultOutside).to.not.undefined;
+      expect(defaultOutside.textEdit.newText).equal('foo-default-outside:\n  - ${1:foo-default-outside}');
+
+      const nextItemContent = 'foo-default-outside:\n  - foo-default-outside\n  - ';
+      const nextItemCompletion = await parseSetup(nextItemContent, nextItemContent.length);
+      expect(nextItemCompletion.items).is.empty;
+    });
+
+    it('should use array item default when completing array property', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          'foo-default-in-items': {
+            type: 'array',
+            items: {
+              type: 'string',
+              default: 'foo-default-in-items',
+            },
+          },
+        },
+        required: ['foo-default-in-items'],
+      });
+
+      const completion = await parseSetup('foo', 3);
+
+      const defaultInItems = completion.items.find((i) => i.label === 'foo-default-in-items');
+      expect(defaultInItems).to.not.undefined;
+      expect(defaultInItems.textEdit.newText).equal('foo-default-in-items:\n  - ${1:foo-default-in-items}');
+
+      const nextItemContent = 'foo-default-in-items:\n  - foo-default-in-items\n  - ';
+      const nextItemCompletion = await parseSetup(nextItemContent, nextItemContent.length);
+      const nextItemDefault = nextItemCompletion.items.find((i) => i.label === 'foo-default-in-items');
+      expect(nextItemDefault).to.not.undefined;
+      expect(nextItemDefault.textEdit.newText).equal('foo-default-in-items');
+    });
+
+    it('should prefer array property default over item default', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          'foo-two-default': {
+            type: 'array',
+            default: ['foo-two-default'],
+            items: {
+              type: 'string',
+              default: 'item-default',
+            },
+          },
+        },
+        required: ['foo-two-default'],
+      });
+
+      const completion = await parseSetup('foo', 3);
+
+      const twoDefaults = completion.items.find((i) => i.label === 'foo-two-default');
+      expect(twoDefaults).to.not.undefined;
+      expect(twoDefaults.textEdit.newText).equal('foo-two-default:\n  - ${1:foo-two-default}');
+
+      const nextItemContent = 'foo-two-default:\n  - foo-two-default\n  - ';
+      const nextItemCompletion = await parseSetup(nextItemContent, nextItemContent.length);
+      const nextItemDefault = nextItemCompletion.items.find((i) => i.label === 'item-default');
+      expect(nextItemDefault).to.not.undefined;
+      expect(nextItemDefault.textEdit.newText).equal('item-default');
+    });
+
+    it('should keep parent skeleton array defaults on separate snippet tab stops', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        title: 'dummy',
+        properties: {
+          bar: {
+            type: 'string',
+            default: 'hello',
+          },
+          num: {
+            type: 'number',
+            default: '42',
+          },
+          'foo-two-default': {
+            type: 'array',
+            default: ['foo-two-default'],
+            items: {
+              type: 'string',
+              default: 'item-default',
+            },
+          },
+          'foo-default-in-items': {
+            type: 'array',
+            items: {
+              type: 'string',
+              default: 'foo-default-in-items',
+            },
+          },
+          'foo-default-outside': {
+            type: 'array',
+            default: ['foo-default-outside'],
+            items: {
+              type: 'string',
+            },
+          },
+        },
+        required: ['foo-two-default', 'foo-default-in-items', 'foo-default-outside', 'bar', 'num'],
+      });
+
+      const completion = await parseSetup('dum|m|y');
+      const dummy = completion.items.find((i) => i.label === 'dummy');
+
+      expect(dummy).to.not.undefined;
+      expect(dummy.textEdit.newText).equal(
+        [
+          'bar: hello',
+          'num: 42',
+          'foo-two-default:',
+          '  - ${1:foo-two-default}',
+          'foo-default-in-items:',
+          '  - ${2:foo-default-in-items}',
+          'foo-default-outside:',
+          '  - ${3:foo-default-outside}',
+        ].join('\n')
+      );
+    });
+
     it('should complete string which contains number in examples values', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
         type: 'object',
@@ -2413,9 +2352,9 @@ describe('Auto Completion Tests', () => {
       expect(oneItem).to.not.undefined;
       expect(oneItem.textEdit.newText).equal('"1"');
 
-      const trueItem = completion.items.find((i) => i.label === '"true"');
+      const trueItem = completion.items.find((i) => i.label === "'true'");
       expect(trueItem).to.not.undefined;
-      expect(trueItem.textEdit.newText).equal('"true"');
+      expect(trueItem.textEdit.newText).equal("'true'");
     });
 
     it('should provide label as string for examples completion item', async () => {
@@ -2762,131 +2701,85 @@ describe('Auto Completion Tests', () => {
   });
 
   describe('Array completion', () => {
-    it('Simple array object completion with "-" without any item', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Simple array object completion with "-" without any item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_simpleArrayObject:\n  -';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 2);
-          assert.equal(result.items[0].label, 'obj1');
-          assert.equal(result.items[0].insertText, ' obj1:\n    ');
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 2);
+      assert.equal(result.items[0].label, 'obj1');
+      assert.equal(result.items[0].insertText, ' obj1:\n    ');
     });
 
-    it('Simple array object completion without "-" after array item', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Simple array object completion without "-" after array item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_simpleArrayObject:\n  - obj1:\n      name: 1\n  ';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 1);
-          assert.equal(result.items[0].label, '- (array item) obj1');
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 1);
+      assert.equal(result.items[0].label, '- (array item) obj1');
     });
 
-    it('Simple array object completion with "-" after array item', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Simple array object completion with "-" after array item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_simpleArrayObject:\n  - obj1:\n      name: 1\n  -';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 2);
-          assert.equal(result.items[0].label, 'obj1');
-          assert.equal(result.items[0].insertText, ' obj1:\n    ');
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 2);
+      assert.equal(result.items[0].label, 'obj1');
+      assert.equal(result.items[0].insertText, ' obj1:\n    ');
     });
 
-    it('Array anyOf two objects completion with "- " without any item', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Array anyOf two objects completion with "- " without any item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_array_anyOf_2objects:\n  - ';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 4);
-          assert.equal(result.items[0].label, 'obj1');
-          assert.equal(result.items[0].kind, 10);
-          assert.equal(result.items[1].label, 'obj1');
-          assert.equal(result.items[1].kind, 7);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 4);
+      assert.equal(result.items[0].label, 'obj1');
+      assert.equal(result.items[0].kind, 10);
+      assert.equal(result.items[1].label, 'obj1');
+      assert.equal(result.items[1].kind, 7);
     });
 
-    it('Array anyOf two objects completion with "-" without any item', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Array anyOf two objects completion with "-" without any item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_array_anyOf_2objects:\n  -';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 4);
-          assert.equal(result.items[0].label, 'obj1');
-          assert.equal(result.items[0].insertText, ' obj1:\n    ');
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 4);
+      assert.equal(result.items[0].label, 'obj1');
+      assert.equal(result.items[0].insertText, ' obj1:\n    ');
     });
 
-    it('Simple array object completion without "-" befor array empty item', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Simple array object completion without "-" before array empty item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_simpleArrayObject:\n  |\n|  -'; // len: 30, pos: 26
-      const completion = parseSetup(content);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 1);
-          assert.equal(result.items[0].label, '- (array item) obj1');
-        })
-        .then(done, done);
+      const result = await parseSetup(content);
+      assert.equal(result.items.length, 1);
+      assert.equal(result.items[0].label, '- (array item) obj1');
     });
 
-    it('Array anyOf two objects completion without "-" after array item', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Array anyOf two objects completion without "-" after array item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_array_anyOf_2objects:\n  - obj1:\n      name: 1\n  ';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          expect(result.items.map((i) => i.label)).deep.eq(['- (array item) obj1', '- (array item) obj2']);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      expect(result.items.map((i) => i.label)).deep.eq(['- (array item) obj1', '- (array item) obj2']);
     });
 
-    it('Array nested anyOf without "-" should return all array items', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Array nested anyOf without "-" should return all array items', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_array_nested_anyOf:\n  - obj1:\n    name:1\n  ';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          expect(result.items.map((i) => i.label)).deep.eq(['- (array item) obj1', '- (array item) obj2', '- (array item) obj3']);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      expect(result.items.map((i) => i.label)).deep.eq(['- (array item) obj1', '- (array item) obj2', '- (array item) obj3']);
     });
 
-    it('Array anyOf two objects completion with "-" after array item', (done) => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+    it('Array anyOf two objects completion with "-" after array item', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_array_anyOf_2objects:\n  - obj1:\n      name: 1\n  -';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.equal(result.items.length, 4);
-          assert.equal(result.items[0].label, 'obj1');
-          assert.equal(result.items[0].insertText, ' obj1:\n    ');
-        })
-        .then(done, done);
+      const result = await parseSetup(content, content.length);
+      assert.equal(result.items.length, 4);
+      assert.equal(result.items[0].label, 'obj1');
+      assert.equal(result.items[0].insertText, ' obj1:\n    ');
     });
 
     it('Array anyOf two objects completion indentation', async () => {
-      const schema = require(path.join(__dirname, './fixtures/testArrayCompletionSchema.json'));
-      schemaProvider.addSchema(SCHEMA_ID, schema);
+      schemaProvider.addSchema(SCHEMA_ID, arrayCompletionSchema);
       const content = 'test_array_anyOf_2objects:\n  - obj';
       const completion = await parseSetup(content, content.length);
       expect(completion.items.length).is.equal(4);
@@ -2895,7 +2788,7 @@ describe('Auto Completion Tests', () => {
       expect(obj1.textEdit.newText).equal('obj1:\n    ');
     });
 
-    it('Autocomplete key in nested object while typing', (done) => {
+    it('Autocomplete key in nested object while typing', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
         type: 'object',
         properties: {
@@ -2916,18 +2809,14 @@ describe('Auto Completion Tests', () => {
         },
       });
       const content = 'parent:\n  child:\n    p';
-      const completion = parseSetup(content, content.length);
-      completion
-        .then(function (result) {
-          assert.strictEqual(result.items.length, 1);
-          assert.deepEqual(
-            result.items[0],
-            createExpectedCompletion('prop', 'prop: ${1:test}', 2, 4, 2, 5, 10, 2, {
-              documentation: '',
-            })
-          );
+      const result = await parseSetup(content, content.length);
+      assert.strictEqual(result.items.length, 1);
+      assert.deepEqual(
+        result.items[0],
+        createExpectedCompletion('prop', 'prop: ${1:test}', 2, 4, 2, 5, 10, 2, {
+          documentation: '',
         })
-        .then(done, done);
+      );
     });
   });
 
@@ -3104,7 +2993,7 @@ describe('Auto Completion Tests', () => {
         createExpectedCompletion('options', 'options:\n    description: ', 0, 2, 0, 2, 10, 2, { documentation: '' })
       );
     });
-    it('Should not agregate suggested text from different schemas', async () => {
+    it('Should not aggregate suggested text from different schemas', async () => {
       const schema = {
         definitions: { obj1, obj2 },
         anyOf: [
@@ -3329,6 +3218,150 @@ describe('Auto Completion Tests', () => {
       languageService.configure({ completion: true });
       const content = '';
       await parseSetup(content, 0);
+    });
+  });
+
+  describe('Region snippets', () => {
+    async function getRegionItems(content: string): Promise<CompletionList['items']> {
+      const position = content.indexOf('^');
+      const testTextDocument = setupSchemaIDTextDocument(content.replace('^', ''));
+      yamlSettings.documents = new TextDocumentTestManager();
+      (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
+      const result = await languageHandler.completionHandler({
+        position: testTextDocument.positionAt(position),
+        textDocument: testTextDocument,
+      });
+      return result.items.filter((item) => item.label === '#region' || item.label === '#endregion');
+    }
+
+    async function getRegionLabels(content: string): Promise<string[]> {
+      return (await getRegionItems(content)).map((item) => item.label);
+    }
+
+    it('should suggest on an empty line', async () => {
+      assert.deepEqual(await getRegionLabels('tasks:\n  - build\n  ^\n'), ['#region']);
+    });
+
+    it('should suggest when typing a comment', async () => {
+      assert.deepEqual(await getRegionLabels('tasks:\n  - build\n  #reg^\n'), ['#region']);
+    });
+
+    it('should suggest with a schema', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+        },
+      });
+      assert.deepEqual(await getRegionLabels('^'), ['#region']);
+    });
+
+    it('should suggest without a schema', async () => {
+      assert.deepEqual(await getRegionLabels('^'), ['#region']);
+    });
+
+    it('should not suggest on a line with a key being typed', async () => {
+      assert.deepEqual(await getRegionLabels('na^'), []);
+    });
+
+    it('should not suggest in a comment after a value', async () => {
+      assert.deepEqual(await getRegionLabels('name: value #^'), []);
+    });
+
+    it('should not suggest when typing a comment inside a block scalar', async () => {
+      assert.deepEqual(await getRegionLabels('script: |\n  #^'), []);
+    });
+
+    it('should not suggest on an empty line inside a block scalar', async () => {
+      assert.deepEqual(await getRegionLabels('script: |\n  foo\n^\n  bar\n'), []);
+    });
+
+    it('should not suggest inside a multi-line quoted scalar', async () => {
+      assert.deepEqual(await getRegionLabels('name: "foo\n  #^\n  bar"\n'), []);
+    });
+
+    it('should replace the typed comment', async () => {
+      const items = await getRegionItems('tasks:\n  #reg^\n');
+      assert.deepEqual(items[0].textEdit, TextEdit.replace(Range.create(1, 2, 1, 6), '#region ${1:RegionName}'));
+    });
+
+    it('should insert at the cursor on an empty line', async () => {
+      const items = await getRegionItems('tasks:\n  ^\n');
+      assert.deepEqual(items[0].textEdit, TextEdit.replace(Range.create(1, 2, 1, 2), '#region ${1:RegionName}'));
+    });
+
+    it('should select RegionName as a placeholder', async () => {
+      const [item] = await getRegionItems('^');
+      assert.equal(item.insertTextFormat, InsertTextFormat.Snippet);
+      assert.equal(item.textEdit.newText, '#region ${1:RegionName}');
+    });
+
+    it('should sort below schema keys', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          zzz: { type: 'string' },
+          '~key': { type: 'string' },
+        },
+      });
+      const content = '#region a\n';
+      const testTextDocument = setupSchemaIDTextDocument(content);
+      yamlSettings.documents = new TextDocumentTestManager();
+      (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
+      const result = await languageHandler.completionHandler({
+        position: Position.create(1, 0),
+        textDocument: testTextDocument,
+      });
+      const sorted = result.items
+        .map((item) => ({ label: item.label, sortText: item.sortText || item.label }))
+        .sort((x, y) => (x.sortText < y.sortText ? -1 : 1))
+        .map((item) => item.label);
+      assert.deepEqual(sorted.slice(-2), ['#region', '#endregion']);
+      assert.ok(sorted.includes('zzz') && sorted.includes('~key'));
+    });
+
+    it('should suggest #endregion after an unclosed #region', async () => {
+      assert.deepEqual(await getRegionLabels('#region a\nfoo: bar\n^'), ['#region', '#endregion']);
+    });
+
+    it('should replace the typed comment with #endregion', async () => {
+      const items = await getRegionItems('#region a\nfoo: bar\n#end^');
+      assert.deepEqual(items[1].textEdit, TextEdit.replace(Range.create(2, 0, 2, 4), '#endregion'));
+    });
+
+    it('should not suggest #endregion without a #region above', async () => {
+      assert.deepEqual(await getRegionLabels('foo: bar\n^\n#region a\n'), ['#region']);
+    });
+
+    it('should not suggest #endregion when the #region above is closed', async () => {
+      assert.deepEqual(await getRegionLabels('#region a\nfoo: bar\n#endregion\n^'), ['#region']);
+    });
+
+    it('should not suggest #endregion when the #region above is closed below', async () => {
+      assert.deepEqual(await getRegionLabels('#region a\n^\n#endregion\n'), ['#region']);
+    });
+
+    it('should suggest #endregion for a nested region inside a closed one', async () => {
+      assert.deepEqual(await getRegionLabels('#region a\n#region b\n^\n#endregion\n'), ['#region', '#endregion']);
+    });
+
+    it('should ignore a #region inside a block scalar', async () => {
+      assert.deepEqual(await getRegionLabels('script: |\n  #region a\nfoo: bar\n^'), ['#region']);
+    });
+
+    it('should suggest #endregion for a #region in a previous document', async () => {
+      assert.deepEqual(await getRegionLabels('#region a\nfoo: bar\n---\nbaz: qux\n^'), ['#region', '#endregion']);
+    });
+
+    it('should handle CRLF line endings', async () => {
+      const items = await getRegionItems('#region a\r\nfoo: bar\r\n#end^\r\nbaz: qux\r\n');
+      assert.deepEqual(
+        items.map((item) => item.textEdit),
+        [
+          TextEdit.replace(Range.create(2, 0, 2, 4), '#region ${1:RegionName}'),
+          TextEdit.replace(Range.create(2, 0, 2, 4), '#endregion'),
+        ]
+      );
     });
   });
 });

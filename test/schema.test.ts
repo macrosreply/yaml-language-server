@@ -1,29 +1,42 @@
-import * as assert from 'assert';
-import * as parser from '../src/languageservice/parser/yamlParser07';
-import * as SchemaService from '../src/languageservice/services/yamlSchemaService';
-import * as JsonSchema from '../src/languageservice/jsonSchema';
-import * as url from 'url';
-import * as path from 'path';
-import { XHRResponse, xhr } from 'request-light';
-import { MODIFICATION_ACTIONS, SchemaDeletions } from '../src/languageservice/services/yamlSchemaService';
-import { KUBERNETES_SCHEMA_URL } from '../src/languageservice/utils/schemaUrls';
+import { describe, it, before, beforeEach, afterEach } from 'node:test';
+import assert from 'assert';
+import * as parser from '../src/languageservice/parser/yamlParser07.js';
+import * as SchemaService from '../src/languageservice/services/yamlSchemaService.js';
+import type * as JsonSchema from '../src/languageservice/jsonSchema.js';
+import requestLight from 'request-light';
+import type { SchemaDeletions } from '../src/languageservice/services/yamlSchemaService.js';
+import { MODIFICATION_ACTIONS } from '../src/languageservice/services/yamlSchemaService.js';
+import { EMPTY_SCHEMA_URL, DEFAULT_KUBERNETES_SCHEMA_VERSION } from '../src/languageservice/utils/schemaUrls.js';
 import { expect } from 'chai';
-import { ServiceSetup } from './utils/serviceSetup';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import type { TestCustomSchemaProvider } from './utils/testHelper.js';
 import {
   SCHEMA_ID,
-  TestCustomSchemaProvider,
   setupLanguageService,
   setupSchemaIDTextDocument,
   setupTextDocument,
   TEST_URI,
-} from './utils/testHelper';
-import { LanguageService, SchemaPriority } from '../src';
-import { ValidationHandler } from '../src/languageserver/handlers/validationHandlers';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
-import { Diagnostic, MarkupContent, Position } from 'vscode-languageserver-types';
-import { LineCounter } from 'yaml';
-import { getSchemaFromModeline } from '../src/languageservice/services/modelineUtil';
-import { getGroupVersionKindFromDocument } from '../src/languageservice/services/crdUtil';
+  withoutRegionCompletions,
+} from './utils/testHelper.js';
+import type { LanguageService } from '../src/index.js';
+import { SchemaPriority } from '../src/index.js';
+import type { ValidationHandler } from '../src/languageserver/handlers/validationHandlers.js';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
+import type { Diagnostic, MarkupContent } from 'vscode-languageserver-types';
+import { Position } from 'vscode-languageserver-types';
+import { getSchemaFromModeline } from '../src/languageservice/services/modelineUtil.js';
+import { getGroupVersionKindFromDocument } from '../src/languageservice/services/k8sSchemaUtil.js';
+
+import schemaAssociationSample from './fixtures/sample-association.json' with { type: 'json' };
+import schemaStoreSample from './fixtures/sample-schemastore.json' with { type: 'json' };
+import schemaSettingsSample from './fixtures/sample-settings.json' with { type: 'json' };
+import schemaDefaultSnippetSample from './fixtures/defaultSnippets-const-if-else.json' with { type: 'json' };
+
+import schemaModelineSample from './fixtures/sample-modeline.json' with { type: 'json' };
+import schemaDollarSample from './fixtures/sample-dollar-schema.json' with { type: 'json' };
+
+const KUBERNETES_SCHEMA_URL = `https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/${DEFAULT_KUBERNETES_SCHEMA_VERSION}-standalone-strict/all.json`;
 
 const requestServiceMock = function (uri: string): Promise<string> {
   return Promise.reject<string>(`Resource ${uri} not found.`);
@@ -31,20 +44,18 @@ const requestServiceMock = function (uri: string): Promise<string> {
 
 const workspaceContext = {
   resolveRelativePath: (relativePath: string, resource: string) => {
-    return url.resolve(resource, relativePath);
+    return new URL(relativePath, resource).toString();
   },
 };
 
-const schemaRequestServiceForURL = (uri: string): Promise<string> => {
+const schemaRequestServiceForURL = async (uri: string): Promise<string> => {
   const headers = { 'Accept-Encoding': 'gzip, deflate' };
-  return xhr({ url: uri, followRedirects: 5, headers }).then(
-    (response) => {
-      return response.responseText;
-    },
-    (error: XHRResponse) => {
-      return Promise.reject(error.responseText || error.toString());
-    }
-  );
+  try {
+    const response = await requestLight.xhr({ url: uri, followRedirects: 5, headers });
+    return response.responseText;
+  } catch (error) {
+    throw error.responseText || error.toString();
+  }
 };
 
 describe('JSON Schema', () => {
@@ -63,7 +74,7 @@ describe('JSON Schema', () => {
     languageService = langService;
   });
 
-  it('Resolving $refs', function (testDone) {
+  it('Resolving $refs', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
     service.setSchemaContributions({
       schemas: {
@@ -84,29 +95,19 @@ describe('JSON Schema', () => {
       },
     });
 
-    service
-      .getResolvedSchema('https://myschemastore/main')
-      .then((solvedSchema) => {
-        assert.deepEqual(solvedSchema.schema.properties['child'], {
-          id: 'https://myschemastore/child',
-          type: 'bool',
-          description: 'Test description',
-          _$ref: 'https://myschemastore/child',
-          url: 'https://myschemastore/child',
-          _baseUrl: 'https://myschemastore/child',
-        });
-      })
-      .then(
-        () => {
-          return testDone();
-        },
-        (error) => {
-          testDone(error);
-        }
-      );
+    const solvedSchema = await service.getResolvedSchema('https://myschemastore/main');
+    assert.deepEqual(solvedSchema.schema.properties['child'], {
+      id: 'https://myschemastore/child',
+      type: 'bool',
+      description: 'Test description',
+      _$ref: 'https://myschemastore/child',
+      url: 'https://myschemastore/child',
+      _baseUri: 'https://myschemastore/child',
+      _sourceUri: 'https://myschemastore/child',
+    });
   });
 
-  it('Resolving $refs 2', function (testDone) {
+  it('Resolving $refs 2', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
     service.setSchemaContributions({
       schemas: {
@@ -133,27 +134,22 @@ describe('JSON Schema', () => {
       },
     });
 
-    service
-      .getResolvedSchema('https://json.schemastore.org/swagger-2.0')
-      .then((fs) => {
-        assert.deepEqual(fs.schema.properties['responseValue'], {
-          type: 'object',
-          required: ['$ref'],
-          properties: { $ref: { type: 'string' } },
-          _$ref: '#/definitions/jsonReference',
-        });
-      })
-      .then(
-        () => {
-          return testDone();
+    const fs = await service.getResolvedSchema('https://json.schemastore.org/swagger-2.0');
+    assert.deepEqual(fs.schema.properties['responseValue'], {
+      type: 'object',
+      required: ['$ref'],
+      properties: {
+        $ref: {
+          type: 'string',
+          _sourceUri: 'https://json.schemastore.org/swagger-2.0',
         },
-        (error) => {
-          testDone(error);
-        }
-      );
+      },
+      _$ref: '#/definitions/jsonReference',
+      _sourceUri: 'https://json.schemastore.org/swagger-2.0',
+    });
   });
 
-  it('Resolving $refs 3', function (testDone) {
+  it('Resolving $refs 3', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
     service.setSchemaContributions({
       schemas: {
@@ -184,39 +180,98 @@ describe('JSON Schema', () => {
       },
     });
 
-    service
-      .getResolvedSchema('https://myschemastore/main/schema1.json')
-      .then((fs) => {
-        assert.deepEqual(fs.schema.properties['p1'], {
-          type: 'string',
-          enum: ['object'],
-          _$ref: 'schema2.json#/definitions/hello',
-          _baseUrl: 'https://myschemastore/main/schema2.json',
-          url: 'https://myschemastore/main/schema2.json',
-        });
-        assert.deepEqual(fs.schema.properties['p2'], {
-          type: 'string',
-          enum: ['object'],
-          _$ref: './schema2.json#/definitions/hello',
-          _baseUrl: 'https://myschemastore/main/schema2.json',
-          url: 'https://myschemastore/main/schema2.json',
-        });
-        assert.deepEqual(fs.schema.properties['p3'], {
-          type: 'string',
-          enum: ['object'],
-          _$ref: '/main/schema2.json#/definitions/hello',
-          _baseUrl: 'https://myschemastore/main/schema2.json',
-          url: 'https://myschemastore/main/schema2.json',
-        });
-      })
-      .then(
-        () => {
-          return testDone();
+    const fs = await service.getResolvedSchema('https://myschemastore/main/schema1.json');
+    assert.deepEqual(fs.schema.properties['p1'], {
+      type: 'string',
+      enum: ['object'],
+      _$ref: 'schema2.json#/definitions/hello',
+      _baseUri: 'https://myschemastore/main/schema2.json',
+      _sourceUri: 'https://myschemastore/main/schema2.json',
+      url: 'https://myschemastore/main/schema2.json',
+    });
+    assert.deepEqual(fs.schema.properties['p2'], {
+      type: 'string',
+      enum: ['object'],
+      _$ref: './schema2.json#/definitions/hello',
+      _baseUri: 'https://myschemastore/main/schema2.json',
+      _sourceUri: 'https://myschemastore/main/schema2.json',
+      url: 'https://myschemastore/main/schema2.json',
+    });
+    assert.deepEqual(fs.schema.properties['p3'], {
+      type: 'string',
+      enum: ['object'],
+      _$ref: '/main/schema2.json#/definitions/hello',
+      _baseUri: 'https://myschemastore/main/schema2.json',
+      _sourceUri: 'https://myschemastore/main/schema2.json',
+      url: 'https://myschemastore/main/schema2.json',
+    });
+  });
+
+  it('Resolving absolute-path $refs without top-level id', async function () {
+    const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
+    service.setSchemaContributions({
+      schemas: {
+        'file:///main/schema.json': {
+          type: 'object',
+          properties: {
+            name: {
+              $ref: '/main/schema2.json',
+            },
+          },
+          required: ['name'],
         },
-        (error) => {
-          testDone(error);
-        }
-      );
+        'file:///main/schema2.json': {
+          type: 'string',
+          enum: ['alice', 'bob'],
+          description: 'Allowed names.',
+        },
+      },
+    });
+
+    const fs = await service.getResolvedSchema('file:///main/schema.json');
+    assert.deepEqual(fs.errors, []);
+    assert.deepEqual(fs.schema.properties['name'], {
+      type: 'string',
+      enum: ['alice', 'bob'],
+      description: 'Allowed names.',
+      _$ref: '/main/schema2.json',
+      _baseUri: 'file:///main/schema2.json',
+      _sourceUri: 'file:///main/schema2.json',
+      url: 'file:///main/schema2.json',
+    });
+  });
+
+  it('Preserves markdownDescription on $ref siblings', async function () {
+    const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
+    service.setSchemaContributions({
+      schemas: {
+        'https://myschemastore/main/schema.json': {
+          $schema: 'http://json-schema.org/draft-07/schema#',
+          id: 'https://myschemastore/main/schema.json',
+          type: 'object',
+          properties: {
+            bar: {
+              $ref: '#/$defs/veggie',
+              title: 'bar title',
+              description: 'bar desc',
+              markdownDescription: 'bar md desc **bold** \n * line \n* another \n\n',
+            },
+          },
+          $defs: {
+            veggie: {
+              type: 'string',
+              enum: ['potato', 'carrot'],
+            },
+          },
+        },
+      },
+    });
+
+    const resolvedSchema = await service.getResolvedSchema('https://myschemastore/main/schema.json');
+    const barSchema = resolvedSchema.schema.properties['bar'] as JsonSchema.JSONSchema;
+    assert.strictEqual(barSchema.description, 'bar desc');
+    assert.strictEqual(barSchema.markdownDescription, 'bar md desc **bold** \n * line \n* another \n\n');
+    assert.deepStrictEqual(barSchema.enum, ['potato', 'carrot']);
   });
 
   describe('Compound Schema Documents', () => {
@@ -472,7 +527,7 @@ address:
           expect(failResult).to.have.length(1);
           expect(failResult[0].message).to.include('is not valid:');
           expect(failResult[0].message).to.include(SCHEMA_ID);
-          expect(failResult[0].message).to.include('exclusiveMinimum : must be boolean');
+          expect(failResult[0].message).to.include('/exclusiveMinimum : Incorrect type. Expected "boolean".');
         });
 
         it('draft-2020 root with draft-07 subschema', async () => {
@@ -496,13 +551,13 @@ address:
           expect(failResult).to.have.length(1);
           expect(failResult[0].message).to.include('is not valid:');
           expect(failResult[0].message).to.include(SCHEMA_ID);
-          expect(failResult[0].message).to.include('exclusiveMinimum : must be number');
+          expect(failResult[0].message).to.include('/exclusiveMinimum : Incorrect type. Expected "number".');
         });
       });
     });
   });
 
-  it('FileSchema', function (testDone) {
+  it('FileSchema', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
 
     service.setSchemaContributions({
@@ -525,23 +580,12 @@ address:
       },
     });
 
-    service
-      .getResolvedSchema('main')
-      .then((fs) => {
-        const section = fs.getSection(['child', 'grandchild']);
-        assert.equal(section.description, 'Meaning of Life');
-      })
-      .then(
-        () => {
-          return testDone();
-        },
-        (error) => {
-          testDone(error);
-        }
-      );
+    const fs = await service.getResolvedSchema('main');
+    const section = fs.getSection(['child', 'grandchild']);
+    assert.equal(section.description, 'Meaning of Life');
   });
 
-  it('Array FileSchema', function (testDone) {
+  it('Array FileSchema', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
 
     service.setSchemaContributions({
@@ -567,23 +611,12 @@ address:
       },
     });
 
-    service
-      .getResolvedSchema('main')
-      .then((fs) => {
-        const section = fs.getSection(['child', '0', 'grandchild']);
-        assert.equal(section.description, 'Meaning of Life');
-      })
-      .then(
-        () => {
-          return testDone();
-        },
-        (error) => {
-          testDone(error);
-        }
-      );
+    const fs = await service.getResolvedSchema('main');
+    const section = fs.getSection(['child', '0', 'grandchild']);
+    assert.equal(section.description, 'Meaning of Life');
   });
 
-  it('Missing subschema', function (testDone) {
+  it('Missing subschema', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
 
     service.setSchemaContributions({
@@ -600,23 +633,12 @@ address:
       },
     });
 
-    service
-      .getResolvedSchema('main')
-      .then((fs) => {
-        const section = fs.getSection(['child', 'grandchild']);
-        assert.strictEqual(section, undefined);
-      })
-      .then(
-        () => {
-          return testDone();
-        },
-        (error) => {
-          testDone(error);
-        }
-      );
+    const fs = await service.getResolvedSchema('main');
+    const section = fs.getSection(['child', 'grandchild']);
+    assert.strictEqual(section, undefined);
   });
 
-  it('Preloaded Schema', function (testDone) {
+  it('Preloaded Schema', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
     const id = 'https://myschemastore/test1';
     const schema: JsonSchema.JSONSchema = {
@@ -636,20 +658,9 @@ address:
 
     service.registerExternalSchema(id, ['*.json'], schema);
 
-    service
-      .getSchemaForResource('test.json', undefined)
-      .then((schema) => {
-        const section = schema.getSection(['child', 'grandchild']);
-        assert.equal(section.description, 'Meaning of Life');
-      })
-      .then(
-        () => {
-          return testDone();
-        },
-        (error) => {
-          testDone(error);
-        }
-      );
+    const fs = await service.getSchemaForResource('test.json', undefined);
+    const section = fs.getSection(['child', 'grandchild']);
+    assert.equal(section.description, 'Meaning of Life');
   });
 
   it('Schema has url', async () => {
@@ -677,43 +688,21 @@ address:
     expect(result.schema.url).equal(id);
   });
 
-  it('Null Schema', function (testDone) {
+  it('Null Schema', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
 
-    service
-      .getSchemaForResource('test.json', undefined)
-      .then((schema) => {
-        assert.equal(schema, null);
-      })
-      .then(
-        () => {
-          return testDone();
-        },
-        (error) => {
-          testDone(error);
-        }
-      );
+    const schema = await service.getSchemaForResource('test.json', undefined);
+    assert.equal(schema, null);
   });
 
-  it('Schema not found', function (testDone) {
+  it('Schema not found', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
 
-    service
-      .loadSchema('test.json')
-      .then((schema) => {
-        assert.notEqual(schema.errors.length, 0);
-      })
-      .then(
-        () => {
-          return testDone();
-        },
-        (error) => {
-          testDone(error);
-        }
-      );
+    const schema = await service.loadSchema('test.json');
+    assert.notEqual(schema.errors.length, 0);
   });
 
-  it('Schema with non uri registers correctly', function (testDone) {
+  it('Schema with non uri registers correctly', async function () {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
     const non_uri = 'non_uri';
     service.registerExternalSchema(non_uri, ['*.yml', '*.yaml'], {
@@ -724,10 +713,8 @@ address:
         },
       },
     });
-    service.getResolvedSchema(non_uri).then((schema) => {
-      assert.notEqual(schema, undefined);
-      testDone();
-    });
+    const schema = await service.getResolvedSchema(non_uri);
+    assert.notEqual(schema, undefined);
   });
   it('Modifying schema', async () => {
     const service = new SchemaService.YAMLSchemaService(requestServiceMock, workspaceContext);
@@ -761,10 +748,12 @@ address:
     assert.deepEqual(fs.schema.properties['apiVersion'], {
       type: 'string',
       enum: ['v2', 'v3'],
+      _sourceUri: 'https://myschemastore/main/schema1.json',
     });
     assert.deepEqual(fs.schema.properties['kind'], {
       type: 'string',
       enum: ['Pod'],
+      _sourceUri: 'https://myschemastore/main/schema1.json',
     });
   });
 
@@ -804,6 +793,7 @@ address:
     assert.deepEqual(fs.schema.properties['kind'], {
       type: 'string',
       enum: ['Pod'],
+      _sourceUri: 'https://myschemastore/main/schema1.json',
     });
   });
 
@@ -837,7 +827,7 @@ address:
     });
 
     const fs = await service.getResolvedSchema(KUBERNETES_SCHEMA_URL);
-    assert.deepEqual(fs.schema.oneOf[1].properties['foobar'], ['hello', 'world']);
+    assert.deepEqual((fs.schema.oneOf[1] as JsonSchema.JSONSchema).properties['foobar'], ['hello', 'world']);
   });
 
   it('Deleting schema works with Kubernetes resolution', async () => {
@@ -852,7 +842,7 @@ address:
     });
 
     const fs = await service.getResolvedSchema(KUBERNETES_SCHEMA_URL);
-    assert.equal(fs.schema.oneOf[1].properties, undefined);
+    assert.equal((fs.schema.oneOf[1] as JsonSchema.JSONSchema).properties, undefined);
   });
 
   it('Adding a brand new schema', async () => {
@@ -878,19 +868,81 @@ address:
   });
 
   describe('Test schema priority', function () {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const schemaAssociationSample = require(path.join(__dirname, './fixtures/sample-association.json'));
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const schemaStoreSample = require(path.join(__dirname, './fixtures/sample-schemastore.json'));
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const schemaSettingsSample = require(path.join(__dirname, './fixtures/sample-settings.json'));
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const schemaModelineSample = path.join(__dirname, './fixtures/sample-modeline.json');
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const schemaDefaultSnippetSample = require(path.join(__dirname, './fixtures/defaultSnippets-const-if-else.json'));
-    const languageSettingsSetup = new ServiceSetup().withCompletion();
+    const modelineSchemaUri = new URL('./fixtures/sample-modeline.json', import.meta.url).href;
+    const dollarSchemaUri = new URL('./fixtures/sample-dollar-schema.json', import.meta.url).href;
 
-    it('Modeline Schema takes precendence over all other schema APIs', async () => {
+    let languageSettingsSetup: ServiceSetup;
+
+    beforeEach(() => {
+      languageSettingsSetup = new ServiceSetup()
+        .withCompletion()
+        .withSchemaFileMatch({ uri: modelineSchemaUri, fileMatch: [], schema: schemaModelineSample })
+        .withSchemaFileMatch({ uri: dollarSchemaUri, fileMatch: [], schema: schemaDollarSample });
+    });
+
+    for (const { description, uri } of [
+      { description: 'encoded Windows drive colon', uri: 'file:///c%3A/Users/user1/schema.json' },
+      { description: 'unencoded Windows drive colon', uri: 'file:///c:/Users/user1/schema.json' },
+    ]) {
+      it(`Preserves settings priority for ${description}`, async () => {
+        languageSettingsSetup
+          .withSchemaFileMatch({
+            fileMatch: ['test.yaml'],
+            uri: 'https://example.test/schema-store.json',
+            priority: SchemaPriority.SchemaStore,
+            schema: schemaStoreSample,
+          })
+          .withSchemaFileMatch({
+            fileMatch: ['test.yaml'],
+            uri,
+            priority: SchemaPriority.Settings,
+            schema: schemaSettingsSample,
+          });
+        languageService.configure(languageSettingsSetup.languageSettings);
+        const document = setupTextDocument('');
+        const result = withoutRegionCompletions(await languageService.doComplete(document, Position.create(0, 0), false));
+        assert.strictEqual(result.items.length, 1);
+        assert.strictEqual(result.items[0].label, 'settings');
+      });
+    }
+
+    it('Modeline Schema takes precedence over all other schema APIs', async () => {
+      languageSettingsSetup
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: TEST_URI,
+          priority: SchemaPriority.SchemaStore,
+          schema: schemaStoreSample,
+        })
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: TEST_URI,
+          priority: SchemaPriority.SchemaAssociation,
+          schema: schemaAssociationSample,
+        })
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: TEST_URI,
+          priority: SchemaPriority.Settings,
+          schema: schemaSettingsSample,
+        })
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: EMPTY_SCHEMA_URL,
+          priority: SchemaPriority.SchemaDetectionDisabled,
+          schema: true,
+        });
+      languageService.configure(languageSettingsSetup.languageSettings);
+      languageService.registerCustomSchemaProvider((uri: string) => Promise.resolve(uri));
+      const testTextDocument = setupTextDocument(
+        `# yaml-language-server: $schema=${modelineSchemaUri}\n$schema: ${dollarSchemaUri}\n\n`
+      );
+      const result = withoutRegionCompletions(await languageService.doComplete(testTextDocument, Position.create(1, 0), false));
+      assert.strictEqual(result.items.length, 1);
+      assert.strictEqual(result.items[0].label, 'modeline');
+    });
+
+    it('Explicit $schema takes precedence over all other lower priority schemas', async () => {
       languageSettingsSetup
         .withSchemaFileMatch({
           fileMatch: ['test.yaml'],
@@ -912,13 +964,13 @@ address:
         });
       languageService.configure(languageSettingsSetup.languageSettings);
       languageService.registerCustomSchemaProvider((uri: string) => Promise.resolve(uri));
-      const testTextDocument = setupTextDocument(`# yaml-language-server: $schema=${schemaModelineSample}\n\n`);
-      const result = await languageService.doComplete(testTextDocument, Position.create(1, 0), false);
+      const testTextDocument = setupTextDocument(`$schema: ${dollarSchemaUri}\n\n`);
+      const result = withoutRegionCompletions(await languageService.doComplete(testTextDocument, Position.create(1, 0), false));
       assert.strictEqual(result.items.length, 1);
-      assert.strictEqual(result.items[0].label, 'modeline');
+      assert.strictEqual(result.items[0].label, 'dollar-schema');
     });
 
-    it('Manually setting schema takes precendence over all other lower priority schemas', async () => {
+    it('Manually setting schema takes precedence over all other lower priority schemas', async () => {
       languageSettingsSetup
         .withSchemaFileMatch({
           fileMatch: ['test.yaml'],
@@ -940,12 +992,32 @@ address:
         });
       languageService.configure(languageSettingsSetup.languageSettings);
       const testTextDocument = setupTextDocument('');
-      const result = await languageService.doComplete(testTextDocument, Position.create(0, 0), false);
+      const result = withoutRegionCompletions(await languageService.doComplete(testTextDocument, Position.create(0, 0), false));
       assert.strictEqual(result.items.length, 1);
       assert.strictEqual(result.items[0].label, 'settings');
     });
 
-    it('SchemaAssociation takes precendence over SchemaStore', async () => {
+    it('SchemaDetectionDisabled takes precedence over manually configured schemas', async () => {
+      languageSettingsSetup
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: TEST_URI,
+          priority: SchemaPriority.Settings,
+          schema: schemaSettingsSample,
+        })
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: EMPTY_SCHEMA_URL,
+          priority: SchemaPriority.SchemaDetectionDisabled,
+          schema: true,
+        });
+      languageService.configure(languageSettingsSetup.languageSettings);
+      const testTextDocument = setupTextDocument('');
+      const result = withoutRegionCompletions(await languageService.doComplete(testTextDocument, Position.create(0, 0), false));
+      assert.strictEqual(result.items.length, 0);
+    });
+
+    it('SchemaAssociation takes precedence over SchemaStore', async () => {
       languageSettingsSetup
         .withSchemaFileMatch({
           fileMatch: ['test.yaml'],
@@ -961,9 +1033,55 @@ address:
         });
       languageService.configure(languageSettingsSetup.languageSettings);
       const testTextDocument = setupTextDocument('');
-      const result = await languageService.doComplete(testTextDocument, Position.create(0, 0), false);
+      const result = withoutRegionCompletions(await languageService.doComplete(testTextDocument, Position.create(0, 0), false));
       assert.strictEqual(result.items.length, 1);
       assert.strictEqual(result.items[0].label, 'association');
+    });
+
+    it('SchemaDetectionDisabled takes precedence over SchemaAssociation', async () => {
+      const schemaDetectionDisabledSetup = new ServiceSetup()
+        .withCompletion()
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: TEST_URI,
+          priority: SchemaPriority.SchemaAssociation,
+          schema: schemaAssociationSample,
+        })
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: EMPTY_SCHEMA_URL,
+          priority: SchemaPriority.SchemaDetectionDisabled,
+          schema: true,
+        });
+
+      languageService.configure(schemaDetectionDisabledSetup.languageSettings);
+      const testTextDocument = setupTextDocument('');
+      const result = withoutRegionCompletions(await languageService.doComplete(testTextDocument, Position.create(0, 0), false));
+
+      assert.strictEqual(result.items.length, 0);
+    });
+
+    it('SchemaDetectionDisabled takes precedence over SchemaStore', async () => {
+      const schemaDetectionDisabledSetup = new ServiceSetup()
+        .withCompletion()
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: TEST_URI,
+          priority: SchemaPriority.SchemaStore,
+          schema: schemaStoreSample,
+        })
+        .withSchemaFileMatch({
+          fileMatch: ['test.yaml'],
+          uri: EMPTY_SCHEMA_URL,
+          priority: SchemaPriority.SchemaDetectionDisabled,
+          schema: true,
+        });
+
+      languageService.configure(schemaDetectionDisabledSetup.languageSettings);
+      const testTextDocument = setupTextDocument('');
+      const result = withoutRegionCompletions(await languageService.doComplete(testTextDocument, Position.create(0, 0), false));
+
+      assert.strictEqual(result.items.length, 0);
     });
 
     it('SchemaStore is highest priority if nothing else is available', async () => {
@@ -975,7 +1093,7 @@ address:
       });
       languageService.configure(languageSettingsSetup.languageSettings);
       const testTextDocument = setupTextDocument('');
-      const result = await languageService.doComplete(testTextDocument, Position.create(0, 0), false);
+      const result = withoutRegionCompletions(await languageService.doComplete(testTextDocument, Position.create(0, 0), false));
       assert.strictEqual(result.items.length, 1);
       assert.strictEqual(result.items[0].label, 'schemastore');
     });
@@ -999,8 +1117,8 @@ address:
   });
 
   describe('Test getGroupVersionKindFromDocument', function () {
-    it('builtin kubernetes resource group should not get resolved', async () => {
-      checkReturnGroupVersionKind('apiVersion: v1\nkind: Pod', true, undefined, 'v1', 'Pod');
+    it('should resolve the implicit core group for builtin kubernetes resources', async () => {
+      checkReturnGroupVersionKind('apiVersion: v1\nkind: Pod', false, 'core', 'v1', 'Pod');
     });
 
     it('builtin kubernetes resource with complex apiVersion should get resolved ', async () => {
@@ -1062,9 +1180,41 @@ address:
     }
   });
 
+  describe('Test schema validation disabling via modeline', function () {
+    it('should not validate when schema is disabled via modeline with $schema=none', async () => {
+      const schema = {
+        type: 'object',
+        properties: {
+          name: {
+            type: 'string',
+          },
+          age: {
+            type: 'number',
+            minimum: 0,
+          },
+        },
+        required: ['name'],
+      };
+      const languageSettingsSetup = new ServiceSetup().withValidate().withSchemaFileMatch({
+        uri: 'http://test-schema.org/person',
+        fileMatch: ['*.yml'],
+        schema,
+      });
+      const { languageService: langService } = setupLanguageService(languageSettingsSetup.languageSettings);
+      const content = '# yaml-language-server: $schema=none\nage: not-a-number';
+      const testTextDocument = setupTextDocument(content);
+      const result = await langService.doValidation(testTextDocument, false);
+      expect(result).to.be.empty;
+    });
+  });
+
   describe('Test getSchemaFromModeline', function () {
     it('simple case', async () => {
       checkReturnSchemaUrl('# yaml-language-server: $schema=expectedUrl', 'expectedUrl');
+    });
+
+    it('simple $schema case', async () => {
+      checkReturnSchemaUrl('# $schema: expectedUrl', 'expectedUrl');
     });
 
     it('with several spaces between # and yaml-language-server', async () => {
@@ -1110,9 +1260,31 @@ address:
       checkReturnSchemaUrl('# yaml-language-server: $notschema=url1', undefined);
     });
 
-    function checkReturnSchemaUrl(modeline: string, expectedResult: string): void {
-      const yamlDoc = new parser.SingleYAMLDocument(new LineCounter());
-      yamlDoc.lineComments = [modeline];
+    it('uses first modeline from initial comment block', async () => {
+      const yamlDoc = parser.parse('# first comment\n# yaml-language-server: $schema=expectedUrl\nfoo: bar').documents[0];
+      assert.strictEqual(getSchemaFromModeline(yamlDoc), 'expectedUrl');
+    });
+
+    it('uses first modeline when initial comment block has multiple modelines', async () => {
+      const yamlDoc = parser.parse(
+        '# first comment\n # second comment\n# yaml-language-server: $schema=expectedUrl\n# yaml-language-server: $schema=unexpectedUrl\nfoo: bar'
+      ).documents[0];
+      assert.strictEqual(getSchemaFromModeline(yamlDoc), 'expectedUrl');
+    });
+
+    it('no schema returned if modeline is in the middle of the file after yaml content', async () => {
+      checkReturnSchemaUrl('foo: bar\n# yaml-language-server: $schema=unexpectedUrl', undefined);
+    });
+
+    it('no schema returned from commented out $schema block after yaml content', async () => {
+      checkReturnSchemaUrl(
+        ['- title: test', '  output:', '    scores:', '      $lte: 0.3', '     # $schema:', '     #   type: array'].join('\n'),
+        undefined
+      );
+    });
+
+    function checkReturnSchemaUrl(modeline: string, expectedResult: string, documentIndex?: number): void {
+      const yamlDoc = parser.parse(modeline).documents[documentIndex ?? 0];
       assert.strictEqual(getSchemaFromModeline(yamlDoc), expectedResult);
     }
   });

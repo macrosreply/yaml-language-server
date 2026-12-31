@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CharCode } from './charCode';
+import { CharCode } from './charCode.js';
 
 export function startsWith(haystack: string, needle: string): boolean {
   if (haystack.length < needle.length) {
@@ -66,12 +66,26 @@ export function getIndentation(lineContent: string, position: number): number {
   return position;
 }
 
-export function safeCreateUnicodeRegExp(pattern: string): RegExp {
+export function safeCreateUnicodeRegExp(pattern: string): RegExp | undefined {
+  let flags = '';
+  pattern = pattern.replace(/\(\?([ims]+)\)/g, (_match, modifiers: string) => {
+    for (const modifier of modifiers) {
+      if (!flags.includes(modifier)) {
+        flags += modifier;
+      }
+    }
+    return '';
+  });
+
   // fall back to regular regexp if we cannot create Unicode one
   try {
-    return new RegExp(pattern, 'u');
-  } catch (ignore) {
-    return new RegExp(pattern);
+    return new RegExp(pattern, flags + 'u');
+  } catch {
+    try {
+      return new RegExp(pattern, flags);
+    } catch {
+      return undefined;
+    }
   }
 }
 
@@ -86,4 +100,23 @@ export function getFirstNonWhitespaceCharacterAfterOffset(str: string, offset: n
     }
   }
   return offset;
+}
+
+export function extendedRegExp(pattern: string): RegExp | undefined {
+  let flags = '';
+  if (startsWith(pattern, '(?i)')) {
+    pattern = pattern.substring(4);
+    flags = 'i';
+  }
+  try {
+    return new RegExp(pattern, flags + 'u');
+  } catch {
+    // could be an exception due to the 'u ' flag
+    try {
+      return new RegExp(pattern, flags);
+    } catch {
+      // invalid pattern
+      return undefined;
+    }
+  }
 }

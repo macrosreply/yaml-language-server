@@ -2,17 +2,25 @@
  *  Copyright (c) Red Hat, Inc. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { configure as configureHttpRequests, xhr } from 'request-light';
-import { Connection, DidChangeConfigurationNotification, DocumentFormattingRequest } from 'vscode-languageserver';
-import { isRelativePath, relativeToAbsolutePath } from '../../languageservice/utils/paths';
-import { checkSchemaURI, JSON_SCHEMASTORE_URL, KUBERNETES_SCHEMA_URL } from '../../languageservice/utils/schemaUrls';
-import { LanguageService, LanguageSettings, SchemaPriority } from '../../languageservice/yamlLanguageService';
-import { SchemaSelectionRequests } from '../../requestTypes';
-import { Settings, SettingsState } from '../../yamlSettings';
-import { Telemetry } from '../../languageservice/telemetry';
-import { ValidationHandler } from './validationHandlers';
+import * as path from 'path';
+import requestLight from 'request-light';
+import type { Connection } from 'vscode-languageserver';
+import { CodeLensRefreshRequest, DidChangeConfigurationNotification, DocumentFormattingRequest } from 'vscode-languageserver';
+import { isRelativePath, relativeToAbsolutePath } from '../../languageservice/utils/paths.js';
+import { checkSchemaURI, EMPTY_SCHEMA_URL, isKubernetes, JSON_SCHEMASTORE_URL } from '../../languageservice/utils/schemaUrls.js';
+import { equals } from '../../languageservice/utils/objects.js';
+import type { LanguageService, LanguageSettings, SchemasSettings } from '../../languageservice/yamlLanguageService.js';
+import { SchemaPriority } from '../../languageservice/yamlLanguageService.js';
+import { SchemaSelectionRequests } from '../../requestTypes.js';
+import type { Settings, SettingsState } from '../../yamlSettings.js';
+import type { Telemetry } from '../../languageservice/telemetry.js';
+import type { ValidationHandler } from './validationHandlers.js';
 
 export class SettingsHandler {
+  private schemaSettings: SchemasSettings[] | undefined;
+  private settingsVersion = 0;
+  private releaseItemLimit?: () => void;
+
   constructor(
     private readonly connection: Connection,
     private readonly languageService: LanguageService,
@@ -36,29 +44,47 @@ export class SettingsHandler {
   /**
    *  The server pull the 'yaml', 'http.proxy', 'http.proxyStrictSSL', '[yaml]' settings sections
    */
-  async pullConfiguration(): Promise<void> {
-    const config = await this.connection.workspace.getConfiguration([
-      { section: 'yaml' },
-      { section: 'http' },
-      { section: '[yaml]' },
-      { section: 'editor' },
-      { section: 'files' },
-    ]);
-    const settings: Readonly<Settings> = {
-      yaml: config[0],
-      http: {
-        proxy: config[1]?.proxy ?? '',
-        proxyStrictSSL: config[1]?.proxyStrictSSL ?? false,
-      },
-      yamlEditor: config[2],
-      vscodeEditor: config[3],
-      files: config[4],
-    };
-    await this.setConfiguration(settings);
+  pullConfiguration(): Promise<void> {
+    const configurationPullPromise = this.getClientSettings().then((settings) => this.setConfiguration(settings));
+    this.yamlSettings.configurationPullPromise = configurationPullPromise.catch(() => undefined);
+    return configurationPullPromise;
+  }
+
+  private async getClientSettings(): Promise<Settings> {
+    // Schema associations can trigger another pull during startup. Share the wait
+    // so the latest reply can release all requests, even if an older reply is late.
+    const version = ++this.settingsVersion;
+    this.yamlSettings.itemLimitReady ??= new Promise<void>((resolve) => {
+      this.releaseItemLimit = resolve;
+    });
+    try {
+      const [yaml, http, yamlEditor, vscodeEditor] = await this.connection.workspace.getConfiguration([
+        { section: 'yaml' },
+        { section: 'http' },
+        { section: '[yaml]' },
+        { section: 'editor' },
+      ]);
+      if (version === this.settingsVersion && yaml) {
+        this.yamlSettings.maxItemsComputed = Math.trunc(Math.max(0, Number(yaml.maxItemsComputed))) || 5000;
+      }
+      return {
+        yaml,
+        http: { proxy: http?.proxy ?? '', proxyStrictSSL: http?.proxyStrictSSL ?? false },
+        yamlEditor,
+        vscodeEditor,
+      };
+    } finally {
+      // Symbols and folds do not need to wait for the SchemaStore catalog.
+      if (version === this.settingsVersion) {
+        this.releaseItemLimit();
+        this.releaseItemLimit = undefined;
+        this.yamlSettings.itemLimitReady = undefined;
+      }
+    }
   }
 
   private async setConfiguration(settings: Settings): Promise<void> {
-    configureHttpRequests(settings.http && settings.http.proxy, settings.http && settings.http.proxyStrictSSL);
+    requestLight.configure(settings.http && settings.http.proxy, settings.http && settings.http.proxyStrictSSL);
 
     this.yamlSettings.specificValidatorPaths = [];
     if (settings.yaml) {
@@ -77,9 +103,22 @@ export class SettingsHandler {
       if (Object.prototype.hasOwnProperty.call(settings.yaml, 'completion')) {
         this.yamlSettings.yamlShouldCompletion = settings.yaml.completion;
       }
+      if (Object.prototype.hasOwnProperty.call(settings.yaml, 'hoverSchemaSource')) {
+        this.yamlSettings.yamlHoverSchemaSource = settings.yaml.hoverSchemaSource;
+      }
+      if (Object.prototype.hasOwnProperty.call(settings.yaml, 'kubernetesVersion')) {
+        const match =
+          typeof settings.yaml.kubernetesVersion === 'string'
+            ? /^v?(\d+)\.(\d+)\.(\d+)$/i.exec(settings.yaml.kubernetesVersion.trim())
+            : undefined;
+        this.yamlSettings.kubernetesVersion = match ? `v${match[1]}.${match[2]}.${match[3]}` : undefined;
+      }
+      this.yamlSettings.yamlDisableSchemaDetection = Array.isArray(settings.yaml.disableSchemaDetection)
+        ? settings.yaml.disableSchemaDetection
+        : settings.yaml.disableSchemaDetection
+          ? [settings.yaml.disableSchemaDetection]
+          : [];
       this.yamlSettings.customTags = settings.yaml.customTags ? settings.yaml.customTags : [];
-
-      this.yamlSettings.maxItemsComputed = Math.trunc(Math.max(0, Number(settings.yaml.maxItemsComputed))) || 5000;
 
       if (settings.yaml.schemaStore) {
         this.yamlSettings.schemaStoreEnabled = settings.yaml.schemaStore.enable;
@@ -95,17 +134,11 @@ export class SettingsHandler {
         }
       }
 
-      if (settings.files?.associations) {
-        for (const [ext, languageId] of Object.entries(settings.files.associations)) {
-          if (languageId === 'yaml') {
-            this.yamlSettings.fileExtensions.push(ext);
-          }
-        }
-      }
       this.yamlSettings.yamlVersion = settings.yaml.yamlVersion ?? '1.2';
 
       if (settings.yaml.format) {
         this.yamlSettings.yamlFormatterSettings = {
+          quoteStyle: settings.yaml.format.quoteStyle,
           proseWrap: settings.yaml.format.proseWrap || 'preserve',
           printWidth: settings.yaml.format.printWidth || 80,
         };
@@ -156,7 +189,7 @@ export class SettingsHandler {
 
       const schemaObj = {
         fileMatch: Array.isArray(globPattern) ? globPattern : [globPattern],
-        uri: checkSchemaURI(this.yamlSettings.workspaceFolders, this.yamlSettings.workspaceRoot, uri, this.telemetry),
+        uri,
       };
       this.yamlSettings.schemaConfigurationSettings.push(schemaObj);
     }
@@ -212,7 +245,7 @@ export class SettingsHandler {
       try {
         const schemaStore = await this.getSchemaStoreMatchingSchemas(schemaStoreUrl);
         this.yamlSettings.schemaStoreSettings = schemaStore.schemas;
-      } catch (err) {
+      } catch {
         // ignore
       }
     } else if (!this.yamlSettings.schemaStoreEnabled) {
@@ -225,7 +258,7 @@ export class SettingsHandler {
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async getSchemaStoreMatchingSchemas(schemaStoreUrl: string): Promise<{ schemas: any[] }> {
-    const response = await xhr({ url: schemaStoreUrl });
+    const response = await requestLight.xhr({ url: schemaStoreUrl });
 
     const languageSettings = {
       schemas: [],
@@ -236,25 +269,32 @@ export class SettingsHandler {
 
     for (const schemaIndex in schemas.schemas) {
       const schema = schemas.schemas[schemaIndex];
-
-      if (schema && schema.fileMatch) {
-        for (const fileMatch in schema.fileMatch) {
-          const currFileMatch: string = schema.fileMatch[fileMatch];
-          // If the schema is for files with a YAML extension, save the schema association
-          if (
-            this.yamlSettings.fileExtensions.findIndex((value) => {
-              return currFileMatch.indexOf(value) > -1;
-            }) > -1
-          ) {
-            languageSettings.schemas.push({
-              uri: schema.url,
-              fileMatch: [currFileMatch],
-              priority: SchemaPriority.SchemaStore,
-              name: schema.name,
-              description: schema.description,
-              versions: schema.versions,
-            });
-          }
+      if (!schema.url) {
+        continue;
+      }
+      const fileMatches = schema.fileMatch ?? [];
+      if (fileMatches.length === 0) {
+        languageSettings.schemas.push({
+          uri: schema.url,
+          fileMatch: [],
+          priority: SchemaPriority.SchemaStore,
+          name: schema.name,
+          description: schema.description,
+          versions: schema.versions,
+        });
+      } else {
+        const nonJsonFileMatches = fileMatches.filter((fileMatch: string) => {
+          return !['.json', '.jsonc', '.json5'].includes(path.posix.extname(fileMatch));
+        });
+        if (nonJsonFileMatches.length > 0) {
+          languageSettings.schemas.push({
+            uri: schema.url,
+            fileMatch: nonJsonFileMatches,
+            priority: SchemaPriority.SchemaStore,
+            name: schema.name,
+            description: schema.description,
+            versions: schema.versions,
+          });
         }
       }
     }
@@ -282,7 +322,20 @@ export class SettingsHandler {
       flowSequence: this.yamlSettings.style?.flowSequence,
       yamlVersion: this.yamlSettings.yamlVersion,
       keyOrdering: this.yamlSettings.keyOrdering,
+      hoverSchemaSource: this.yamlSettings.yamlHoverSchemaSource,
     };
+
+    if (this.yamlSettings.yamlDisableSchemaDetection) {
+      if (Array.isArray(this.yamlSettings.yamlDisableSchemaDetection)) {
+        languageSettings = this.configureSchemas(
+          EMPTY_SCHEMA_URL,
+          this.yamlSettings.yamlDisableSchemaDetection,
+          true,
+          languageSettings,
+          SchemaPriority.SchemaDetectionDisabled
+        );
+      }
+    }
 
     if (this.yamlSettings.schemaAssociations) {
       if (Array.isArray(this.yamlSettings.schemaAssociations)) {
@@ -334,8 +387,22 @@ export class SettingsHandler {
 
     this.languageService.configure(languageSettings);
 
+    const shouldRefreshCodeLens = this.schemaSettings !== undefined && !equals(this.schemaSettings, languageSettings.schemas);
+    this.schemaSettings = languageSettings.schemas;
+    if (shouldRefreshCodeLens) {
+      this.refreshCodeLens();
+    }
     // Revalidate any open text documents
     this.yamlSettings.documents.all().forEach((document) => this.validationHandler.validate(document));
+  }
+
+  private refreshCodeLens(): void {
+    if (!this.yamlSettings.hasCodeLensRefreshSupport) {
+      return;
+    }
+    this.connection
+      .sendRequest(CodeLensRefreshRequest.type)
+      .catch((err) => this.telemetry.sendError('yaml.codeLens.refresh.error', err));
   }
 
   /**
@@ -345,7 +412,6 @@ export class SettingsHandler {
    * @param schema schema id
    * @param languageSettings current server settings
    */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private configureSchemas(
     uri: string,
     fileMatch: string[],
@@ -353,7 +419,13 @@ export class SettingsHandler {
     languageSettings: LanguageSettings,
     priorityLevel: number
   ): LanguageSettings {
-    uri = checkSchemaURI(this.yamlSettings.workspaceFolders, this.yamlSettings.workspaceRoot, uri, this.telemetry);
+    uri = checkSchemaURI(
+      this.yamlSettings.workspaceFolders,
+      this.yamlSettings.workspaceRoot,
+      uri,
+      this.telemetry,
+      this.yamlSettings.kubernetesVersion
+    );
 
     if (schema === null) {
       languageSettings.schemas.push({ uri, fileMatch: fileMatch, priority: priorityLevel });
@@ -361,12 +433,14 @@ export class SettingsHandler {
       languageSettings.schemas.push({ uri, fileMatch: fileMatch, schema: schema, priority: priorityLevel });
     }
 
-    if (fileMatch.constructor === Array && uri === KUBERNETES_SCHEMA_URL) {
-      fileMatch.forEach((url) => {
-        this.yamlSettings.specificValidatorPaths.push(url);
-      });
-    } else if (uri === KUBERNETES_SCHEMA_URL) {
-      this.yamlSettings.specificValidatorPaths.push(fileMatch);
+    if (isKubernetes(uri)) {
+      if (Array.isArray(fileMatch)) {
+        fileMatch.forEach((pattern) => {
+          this.yamlSettings.specificValidatorPaths.push(pattern);
+        });
+      } else {
+        this.yamlSettings.specificValidatorPaths.push(fileMatch);
+      }
     }
 
     return languageSettings;

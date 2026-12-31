@@ -2,20 +2,28 @@
  *  Copyright (c) Red Hat. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+
 import { promises as fs } from 'fs';
-import { ClientCapabilities } from 'vscode-json-languageservice';
+import { ClientCapabilities } from '../../src/languageservice/jsonLanguageTypes.js';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { Connection, createConnection, ClientCapabilities as LSPClientCapabilities } from 'vscode-languageserver/node';
-import { LanguageService, LanguageSettings } from '../../src';
-import { LanguageHandlers } from '../../src/languageserver/handlers/languageHandlers';
-import { ValidationHandler } from '../../src/languageserver/handlers/validationHandlers';
-import { JSONSchema } from '../../src/languageservice/jsonSchema';
-import { yamlDocumentsCache } from '../../src/languageservice/parser/yaml-documents';
-import { FileSystem, schemaRequestHandler, workspaceContext } from '../../src/languageservice/services/schemaRequestHandler';
-import { YAMLServerInit } from '../../src/yamlServerInit';
-import { SettingsState } from '../../src/yamlSettings';
-import { TestTelemetry } from './testsTypes';
+import type { Connection, ClientCapabilities as LSPClientCapabilities } from 'vscode-languageserver/node';
+import { createConnection } from 'vscode-languageserver/node';
+import type { LanguageService, LanguageSettings } from '../../src/index.js';
+import type { LanguageHandlers } from '../../src/languageserver/handlers/languageHandlers.js';
+import type { ValidationHandler } from '../../src/languageserver/handlers/validationHandlers.js';
+import type { JSONSchema } from '../../src/languageservice/jsonSchema.js';
+import { yamlDocumentsCache } from '../../src/languageservice/parser/yaml-documents.js';
+import type { FileSystem } from '../../src/languageservice/services/schemaRequestHandler.js';
+import { schemaRequestHandler, workspaceContext } from '../../src/languageservice/services/schemaRequestHandler.js';
+import { YAMLServerInit } from '../../src/yamlServerInit.js';
+import { SettingsState } from '../../src/yamlSettings.js';
+import { TestTelemetry } from './testsTypes.js';
 import * as path from 'path';
+import type { CompletionList, Diagnostic } from 'vscode-languageserver-types';
+
+export function getDiagnosticMessage(diagnostic: Diagnostic): string {
+  return typeof diagnostic.message === 'string' ? diagnostic.message : diagnostic.message.value;
+}
 
 export function toFsPath(str: unknown): string {
   if (typeof str !== 'string') {
@@ -83,14 +91,13 @@ export function setupLanguageService(languageSettings: LanguageSettings): TestLa
   const schemaRequestService = schemaRequestHandlerWrapper.bind(this, connection);
   const telemetry = new TestTelemetry(connection);
   const serverInit = new YAMLServerInit(connection, yamlSettings, workspaceContext, schemaRequestService, telemetry);
-  const __dirname = path.resolve(path.dirname(__filename), '..');
   serverInit.connectionInitialized({
     processId: null,
     capabilities: ClientCapabilities.LATEST as LSPClientCapabilities,
     rootUri: null,
     workspaceFolders: null,
     initializationOptions: {
-      l10nPath: path.join(__dirname, '../l10n'),
+      l10nPath: path.join(import.meta.dirname, 'l10n'),
     },
     locale: 'en',
   });
@@ -129,6 +136,11 @@ export function caretPosition(content: string): { position: number; content: str
 
   // console.log(`now: len: ${content.length}, content: "${content}", pos: ${position}, str: "${content.substring(position)}"`);
   return { position, content };
+}
+
+export function withoutRegionCompletions(list: CompletionList): CompletionList {
+  list.items = list.items.filter((item) => item.label !== '#region' && item.label !== '#endregion');
+  return list;
 }
 
 /*

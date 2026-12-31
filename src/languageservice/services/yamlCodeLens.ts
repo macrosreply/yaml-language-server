@@ -3,15 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { TextDocument } from 'vscode-languageserver-textdocument';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { CodeLens, Range } from 'vscode-languageserver-types';
-import { YamlCommands } from '../../commands';
-import { yamlDocumentsCache } from '../parser/yaml-documents';
-import { YAMLSchemaService } from './yamlSchemaService';
-import { JSONSchema } from '../jsonSchema';
-import { Telemetry } from '../telemetry';
-import { getSchemaUrls } from '../utils/schemaUrls';
-import { getSchemaTitle } from '../utils/schemaUtils';
+import { YamlCommands } from '../../commands.js';
+import { yamlDocumentsCache } from '../parser/yaml-documents.js';
+import type { YAMLSchemaService } from './yamlSchemaService.js';
+import type { Telemetry } from '../telemetry.js';
+import { getSchemaUrls } from '../utils/schemaUrls.js';
+import { getSchemaTitle } from '../utils/schemaUtils.js';
 
 export class YamlCodeLens {
   constructor(
@@ -23,22 +22,30 @@ export class YamlCodeLens {
     const result = [];
     try {
       const yamlDocument = yamlDocumentsCache.getYamlDocument(document);
-      let schemaUrls = new Map<string, JSONSchema>();
-      for (const currentYAMLDoc of yamlDocument.documents) {
+      for (const [index, currentYAMLDoc] of yamlDocument.documents.entries()) {
+        currentYAMLDoc.currentDocIndex = index;
         const schema = await this.schemaService.getSchemaForResource(document.uri, currentYAMLDoc);
-        if (schema?.schema) {
-          // merge schemas from all docs to avoid duplicates
-          schemaUrls = new Map([...getSchemaUrls(schema?.schema), ...schemaUrls]);
+        if (!schema?.schema) {
+          continue;
         }
-      }
-      for (const urlToSchema of schemaUrls) {
-        const lens = CodeLens.create(Range.create(0, 0, 0, 0));
-        lens.command = {
-          title: getSchemaTitle(urlToSchema[1], urlToSchema[0]),
-          command: YamlCommands.JUMP_TO_SCHEMA,
-          arguments: [urlToSchema[0]],
-        };
-        result.push(lens);
+
+        const schemaUrls = getSchemaUrls(schema.schema);
+        const documentOffset = currentYAMLDoc.root?.offset ?? currentYAMLDoc.internalDocument?.range?.[0] ?? 0;
+        let documentPosition = document.positionAt(documentOffset);
+        if (currentYAMLDoc.root?.length === 0 && documentPosition.character > 0) {
+          documentPosition = { line: documentPosition.line + 1, character: 0 };
+        }
+        const documentRange = Range.create(documentPosition, documentPosition);
+
+        for (const urlToSchema of schemaUrls) {
+          const lens = CodeLens.create(documentRange);
+          lens.command = {
+            title: getSchemaTitle(urlToSchema[1], urlToSchema[0]),
+            command: YamlCommands.JUMP_TO_SCHEMA,
+            arguments: [urlToSchema[0]],
+          };
+          result.push(lens);
+        }
       }
     } catch (err) {
       this.telemetry?.sendError('yaml.codeLens.error', err);

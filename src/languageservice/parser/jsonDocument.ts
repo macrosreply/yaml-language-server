@@ -3,8 +3,8 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { JSONSchema } from '../jsonSchema';
-import {
+import type { JSONSchema } from '../jsonSchema.js';
+import type {
   ASTNode,
   ObjectASTNode,
   ArrayASTNode,
@@ -14,13 +14,14 @@ import {
   NullASTNode,
   PropertyASTNode,
   YamlNode,
-} from '../jsonASTTypes';
-import { Diagnostic, Range } from 'vscode-languageserver-types';
-import { TextDocument } from 'vscode-languageserver-textdocument';
-import { Node, Pair } from 'yaml';
-import { type IApplicableSchema } from './schemaValidation/baseValidator';
-import { findNodeAtOffset } from './astNodeUtils';
-import { getValidator } from './schemaValidation/validatorFactory';
+} from '../jsonLanguageTypes.js';
+import type { CustomTagReturnType } from '../utils/customTags.js';
+import type { Diagnostic, Range } from 'vscode-languageserver-types';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
+import type { Node, Pair } from 'yaml';
+import type { IApplicableSchema } from './schemaValidation/baseValidator.js';
+import { findNodeAtOffset } from '../utils/astNodeUtils.js';
+import { getValidator } from './schemaValidation/validatorFactory.js';
 
 abstract class ASTNodeImpl {
   public abstract readonly type: 'object' | 'property' | 'array' | 'number' | 'boolean' | 'null' | 'string';
@@ -29,6 +30,7 @@ abstract class ASTNodeImpl {
   public length: number;
   public readonly parent: ASTNode;
   public location: string;
+  public customTagReturnType?: CustomTagReturnType;
   readonly internalNode: YamlNode;
 
   constructor(parent: ASTNode, internalNode: YamlNode, offset: number, length?: number) {
@@ -225,11 +227,12 @@ export class JSONDocument {
   public validate(textDocument: TextDocument, schema: JSONSchema): Diagnostic[] {
     if (!this.root || !schema) return null;
 
-    const validator = getValidator(schema._dialect);
+    const validator = getValidator(schema._schemaDraft);
     return validator.validateDocument(this.root, textDocument, schema, {
       isKubernetes: this.isKubernetes,
       disableAdditionalProperties: this.disableAdditionalProperties,
       uri: this.uri,
+      createValidator: getValidator,
     });
   }
 
@@ -241,7 +244,7 @@ export class JSONDocument {
   ): IApplicableSchema[] {
     if (!this.root || !schema) return [];
 
-    const validator = getValidator(schema._dialect);
+    const validator = getValidator(schema._schemaDraft);
     return validator.getMatchingSchemas(
       this.root,
       schema,
@@ -250,6 +253,7 @@ export class JSONDocument {
         disableAdditionalProperties: this.disableAdditionalProperties,
         uri: this.uri,
         callFromAutoComplete: didCallFromAutoComplete,
+        createValidator: getValidator,
       },
       focusOffset,
       exclude

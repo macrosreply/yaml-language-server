@@ -3,23 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import {
-  Node,
-  isScalar,
-  Scalar,
-  isMap,
-  YAMLMap,
-  isPair,
-  Pair,
-  isSeq,
-  YAMLSeq,
-  isNode,
-  isAlias,
-  Alias,
-  Document,
-  LineCounter,
-} from 'yaml';
-import { ASTNode, YamlNode } from '../jsonASTTypes';
+import type { Node, Scalar, YAMLMap, Pair, YAMLSeq, Alias, Document, LineCounter } from 'yaml';
+import { isScalar, isMap, isPair, isSeq, isNode, isAlias, visit } from 'yaml';
+import type { ASTNode, YamlNode } from '../jsonLanguageTypes.js';
+import { getCustomTagReturnType } from '../utils/customTags.js';
 import {
   NullASTNodeImpl,
   PropertyASTNodeImpl,
@@ -28,7 +15,7 @@ import {
   NumberASTNodeImpl,
   ArrayASTNodeImpl,
   BooleanASTNodeImpl,
-} from './jsonDocument';
+} from './jsonDocument.js';
 
 type NodeRange = [number, number, number];
 
@@ -37,6 +24,7 @@ export const aliasDepth = {
   maxRefCount: 1000,
   currentRefDepth: 0,
   aliasResolutionCache: new Map<Alias, ASTNode>(),
+  resolvedAliases: undefined as Map<Alias, Node> | undefined,
 };
 
 export function convertAST(parent: ASTNode, node: YamlNode, doc: Document, lineCounter: LineCounter): ASTNode | undefined {
@@ -44,28 +32,31 @@ export function convertAST(parent: ASTNode, node: YamlNode, doc: Document, lineC
     // first invocation
     aliasDepth.currentRefDepth = 0;
     aliasDepth.aliasResolutionCache = new Map();
+    aliasDepth.resolvedAliases = undefined;
   }
 
   if (!node) {
     return null;
   }
+
+  let result: ASTNode | undefined;
   if (isMap(node)) {
-    return convertMap(node, parent, doc, lineCounter);
+    result = convertMap(node, parent, doc, lineCounter);
+  } else if (isPair(node)) {
+    result = convertPair(node, parent, doc, lineCounter);
+  } else if (isSeq(node)) {
+    result = convertSeq(node, parent, doc, lineCounter);
+  } else if (isScalar(node)) {
+    result = convertScalar(node, parent);
+  } else if (isAlias(node) && aliasDepth.currentRefDepth < aliasDepth.maxRefCount) {
+    result = convertAlias(node, parent, doc, lineCounter);
   }
-  if (isPair(node)) {
-    return convertPair(node, parent, doc, lineCounter);
+
+  if (result && isNode(node)) {
+    result.customTagReturnType = getCustomTagReturnType(node);
   }
-  if (isSeq(node)) {
-    return convertSeq(node, parent, doc, lineCounter);
-  }
-  if (isScalar(node)) {
-    return convertScalar(node, parent);
-  }
-  if (isAlias(node) && aliasDepth.currentRefDepth < aliasDepth.maxRefCount) {
-    return convertAlias(node, parent, doc, lineCounter);
-  } else {
-    return;
-  }
+
+  return result;
 }
 
 function convertMap(node: YAMLMap<unknown, unknown>, parent: ASTNode, doc: Document, lineCounter: LineCounter): ASTNode {
@@ -160,7 +151,8 @@ function convertAlias(node: Alias, parent: ASTNode, doc: Document, lineCounter: 
   }
 
   aliasDepth.currentRefDepth++;
-  const resolvedNode = node.resolve(doc);
+  aliasDepth.resolvedAliases ??= resolveAliases(doc);
+  const resolvedNode = aliasDepth.resolvedAliases.get(node);
   let ans: ASTNode;
   if (resolvedNode) {
     ans = convertAST(parent, resolvedNode, doc, lineCounter);
@@ -172,6 +164,24 @@ function convertAlias(node: Alias, parent: ASTNode, doc: Document, lineCounter: 
   aliasDepth.currentRefDepth--;
   aliasDepth.aliasResolutionCache.set(node, ans);
   return ans;
+}
+
+export function resolveAliases(doc: Document): Map<Alias, Node> {
+  const anchors = new Map<string, Node>();
+  const resolved = new Map<Alias, Node>();
+  visit(doc, {
+    Node(_, node) {
+      if (isAlias(node)) {
+        const anchor = anchors.get(node.source);
+        if (anchor) {
+          resolved.set(node, anchor);
+        }
+      } else if (node.anchor) {
+        anchors.set(node.anchor, node);
+      }
+    },
+  });
+  return resolved;
 }
 
 export function toOffsetLength(range: NodeRange): [number, number] {

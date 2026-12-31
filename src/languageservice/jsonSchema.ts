@@ -3,21 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CompletionItemKind } from 'vscode-json-languageservice';
-import { SchemaVersions } from './yamlTypes';
+import type { CompletionItemKind } from 'vscode-languageserver-types';
+import type { SchemaDraft } from './jsonLanguageTypes.js';
+import type { SchemaVersions } from './yamlTypes.js';
 
 export type JSONSchemaRef = JSONSchema | boolean;
-export enum SchemaDialect {
-  draft04 = 'draft04',
-  draft07 = 'draft07',
-  draft2019 = 'draft2019-09',
-  draft2020 = 'draft2020-12',
-}
 
 export interface JSONSchema {
   // for internal use
-  _dialect?: SchemaDialect;
-  _baseUrl?: string;
+  _schemaDraft?: SchemaDraft;
+  _baseUri?: string;
+  _sourceUri?: string;
   _$ref?: string;
 
   id?: string;
@@ -87,6 +83,7 @@ export interface JSONSchema {
   dependentRequired?: Record<string, string[]>;
   minContains?: number;
   maxContains?: number;
+  deprecated?: boolean;
 
   // schema draft 2020-12
   prefixItems?: JSONSchemaRef[];
@@ -114,6 +111,7 @@ export interface JSONSchema {
   markdownDescription?: string; // VSCode extension
   doNotSuggest?: boolean; // VSCode extension
   allowComments?: boolean; // VSCode extension
+  allowTrailingCommas?: boolean; // VSCode extension
 
   schemaSequence?: JSONSchema[]; // extension for multiple schemas related to multiple documents in single yaml file
 

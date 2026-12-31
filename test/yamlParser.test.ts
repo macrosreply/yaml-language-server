@@ -2,15 +2,18 @@
  *  Copyright (c) Red Hat. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import * as assert from 'assert';
+
+import { describe, it } from 'node:test';
+import assert from 'assert';
 import { expect } from 'chai';
-import { ArrayASTNode, ObjectASTNode, PropertyASTNode } from '../src/languageservice/jsonASTTypes';
-import { parse, YAMLDocument } from './../src/languageservice/parser/yamlParser07';
-import { aliasDepth } from '../src/languageservice/parser/ast-converter';
+import type { ArrayASTNode, ObjectASTNode, PropertyASTNode } from '../src/languageservice/jsonLanguageTypes.js';
+import type { YAMLDocument } from './../src/languageservice/parser/yamlParser07.js';
+import { parse } from './../src/languageservice/parser/yamlParser07.js';
+import { aliasDepth } from '../src/languageservice/parser/ast-converter.js';
 
 describe('YAML parser', () => {
   describe('YAML parser', function () {
-    it('parse emtpy text', () => {
+    it('parse empty text', () => {
       const parsedDocument = parse('');
       assert(parsedDocument.documents.length === 1, 'A document has been created for an empty text');
     });

@@ -1,11 +1,12 @@
-import { TextDocuments, Disposable, ClientCapabilities, WorkspaceFolder } from 'vscode-languageserver';
-import { CustomFormatterOptions, SchemaConfiguration } from './languageservice/yamlLanguageService';
-import { ISchemaAssociations } from './requestTypes';
-import { URI } from 'vscode-uri';
-import { JSONSchema } from './languageservice/jsonSchema';
+import type { Disposable, ClientCapabilities, WorkspaceFolder } from 'vscode-languageserver';
+import { TextDocuments } from 'vscode-languageserver';
+import type { CustomFormatterOptions, SchemaConfiguration } from './languageservice/yamlLanguageService.js';
+import type { ISchemaAssociations } from './requestTypes.js';
+import type { URI } from 'vscode-uri';
+import type { JSONSchema } from './languageservice/jsonSchema.js';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import { CRD_CATALOG_URL, JSON_SCHEMASTORE_URL } from './languageservice/utils/schemaUrls';
-import { YamlVersion } from './languageservice/parser/yamlParser07';
+import { CRD_CATALOG_URL, JSON_SCHEMASTORE_URL } from './languageservice/utils/schemaUrls.js';
+import type { YamlVersion } from './languageservice/parser/yamlParser07.js';
 
 // Client settings interface to grab settings relevant for the language server
 export interface Settings {
@@ -25,6 +26,7 @@ export interface Settings {
       url: string;
       enable: boolean;
     };
+    kubernetesVersion: string;
     disableDefaultProperties: boolean;
     disableAdditionalProperties: boolean;
     suggest: {
@@ -37,6 +39,8 @@ export interface Settings {
     keyOrdering: boolean;
     maxItemsComputed: number;
     yamlVersion: YamlVersion;
+    hoverSchemaSource: boolean;
+    disableSchemaDetection: string | string[];
   };
   http: {
     proxy: string;
@@ -49,9 +53,6 @@ export interface Settings {
   };
   vscodeEditor: {
     detectIndentation: boolean;
-  };
-  files: {
-    associations: Map<string, string>;
   };
 }
 
@@ -80,12 +81,15 @@ export class SettingsState {
   yamlShouldHover = true;
   yamlShouldHoverAnchor = true;
   yamlShouldCompletion = true;
+  yamlHoverSchemaSource = true;
+  yamlDisableSchemaDetection: string[] = [];
   schemaStoreSettings = [];
-  customTags = [];
+  customTags: string[] = [];
   schemaStoreEnabled = true;
   schemaStoreUrl = JSON_SCHEMASTORE_URL;
   kubernetesCRDStoreEnabled = true;
   kubernetesCRDStoreUrl = CRD_CATALOG_URL;
+  kubernetesVersion: string | undefined = undefined;
   indentation: string | undefined = undefined;
   disableAdditionalProperties = false;
   disableDefaultProperties = false;
@@ -98,6 +102,7 @@ export class SettingsState {
   };
   keyOrdering = false;
   maxItemsComputed = 5000;
+  itemLimitReady?: Promise<void>;
 
   // File validation helpers
   pendingValidationRequests: { [uri: string]: NodeJS.Timeout } = {};
@@ -115,11 +120,12 @@ export class SettingsState {
   hierarchicalDocumentSymbolSupport = false;
   hasWorkspaceFolderCapability = false;
   hasConfigurationCapability = false;
+  hasCodeLensRefreshSupport = false;
+  configurationPullPromise: Promise<void> = Promise.resolve();
   useVSCodeContentRequest = false;
   yamlVersion: YamlVersion = '1.2';
   useSchemaSelectionRequests = false;
   hasWsChangeWatchedFileDynamicRegistration = false;
-  fileExtensions: string[] = ['.yml', '.yaml'];
 }
 
 export class TextDocumentTestManager extends TextDocuments<TextDocument> {

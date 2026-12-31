@@ -2,20 +2,19 @@
  *  Copyright (c) Red Hat. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import {
-  SCHEMA_ID,
-  setupLanguageService,
-  setupSchemaIDTextDocument,
-  TEST_URI,
-  TestCustomSchemaProvider,
-} from './utils/testHelper';
-import { ServiceSetup } from './utils/serviceSetup';
-import { TextDocumentIdentifier, CodeActionParams, CodeActionContext, TextEdit, Range } from 'vscode-languageserver';
+
+import { describe, it, before, afterEach } from 'node:test';
+import type { TestCustomSchemaProvider } from './utils/testHelper.js';
+import { SCHEMA_ID, setupLanguageService, setupSchemaIDTextDocument, TEST_URI } from './utils/testHelper.js';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import type { CodeActionParams } from 'vscode-languageserver';
+import { TextDocumentIdentifier, CodeActionContext, TextEdit, Range } from 'vscode-languageserver';
 import { expect } from 'chai';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
-import { ValidationHandler } from '../src/languageserver/handlers/validationHandlers';
-import { YamlCodeActions } from '../src/languageservice/services/yamlCodeActions';
-import { TextDocument } from 'vscode-languageserver-textdocument';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
+import type { ValidationHandler } from '../src/languageserver/handlers/validationHandlers.js';
+import { YamlCodeActions } from '../src/languageservice/services/yamlCodeActions.js';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
 
 describe('Schema Errors Code Action Tests', () => {
   let languageSettingsSetup: ServiceSetup;
