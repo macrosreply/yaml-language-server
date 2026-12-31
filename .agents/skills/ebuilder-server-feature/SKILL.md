@@ -27,9 +27,13 @@ Check capability advertisement in `src/yamlServerInit.ts` against `languageHandl
 
 ### Formatting
 
-Trace `src/languageservice/services/yamlFormatter.ts` in order: Prettier YAML, inline JavaScript, then block JavaScript. Check configuration precedence, disabled formatting, quote/indent settings and the exact URI. The SQL special case matches `configs/sql.yml` and `configs/sql.<name>.yml` (and `.yaml`), mirroring the SQL schema selection in `notificationHandlers.ts`; keep the two patterns in sync.
+The formatting rules live in `@macros-reply/prettier-plugin-ebuilder-yaml` (`ebuilder-js-sdk/packages/PrettierPluginYaml` in the eBuilder monorepo). eBuilder apps use the same package for `prettier --check` in the CLI and CI, so the editor and CI must produce identical output. `src/languageservice/services/yamlFormatter.ts` is only an adapter. It handles disabled formatting, Prettier config resolution, mapping editor settings to style options and `yamlQuoteStyle`, and the document path. It then calls `formatEbuilderYaml`.
 
-In `test/formatter.test.ts` assert the edited text, including delimiter indentation and line breaks. For SQL, cover `${variable}`, escaped and nested placeholders, `typeof`, `$EB_CONSTANT(...)` and `$EB_CONTEXT(...)` as relevant. Compare with a non-SQL URI and format twice to catch unstable output.
+- Change the adapter only for settings, config precedence or LSP concerns.
+- Make changes to Prettier YAML, quotes, inline or block `${{ }}` JavaScript, or SQL placeholders in the plugin. Add plugin tests and golden fixtures there, publish it, then bump the exact pinned version here. Never reintroduce formatting logic in the server.
+- The plugin's SQL check (`isSqlConfigFile` in `src/sqlPlaceholders.ts`) must keep matching the SQL schema selection in `notificationHandlers.ts`: `configs/sql.yml`, `configs/sql.<name>.yml` and their `.yaml` variants.
+
+In `test/formatter.test.ts` assert the edited text for adapter behavior, such as options, config precedence, disabled formatting and URIs. These tests also act as a smoke test of the pinned plugin version. For SQL, cover `${variable}`, escaped and nested placeholders, `typeof`, `$EB_CONSTANT(...)` and `$EB_CONTEXT(...)` as relevant. Compare with a non-SQL URI and format twice to catch unstable output. After bumping the plugin, run the plugin's parity script against this server and a real app (`yarn parity --language-server <server root> <app root>`).
 
 ## Verify and hand off
 
