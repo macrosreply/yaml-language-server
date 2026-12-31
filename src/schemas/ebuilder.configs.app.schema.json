@@ -242,6 +242,10 @@
             },
             "maxPoolSize": {
               "type": ["number", "string"]
+            },
+            "commandTimeout": {
+              "type": ["number", "string"],
+              "description": "Maximum time in seconds the Npgsql client waits for a query to return results before raising a timeout error. Set to 0 for infinite. Defaults to 30 when omitted."
             }
           }
         }

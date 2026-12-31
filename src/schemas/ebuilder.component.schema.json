@@ -256,6 +256,27 @@
                 },
                 "columnsResizableByDefault": {
                   "type": "boolean"
+                },
+                "instantColumnsUpdate": {
+                  "type": "boolean"
+                },
+                "isReadonlyDataSet": {
+                  "type": "boolean"
+                },
+                "uppercaseHeader": {
+                  "type": "boolean",
+                  "description": "Whether to render table header cells in uppercase. Supported by both eb-table and eb-table-v2. Defaults to false."
+                },
+                "hideBorders": {
+                  "type": "object",
+                  "properties": {
+                    "vertical": {
+                      "type": "boolean"
+                    },
+                    "horizontal": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             },
@@ -286,6 +307,14 @@
                 },
                 "colon": {
                   "type": "boolean"
+                },
+                "uppercaseLabel": {
+                  "type": "boolean",
+                  "description": "Whether to render form field labels in uppercase. Defaults to false."
+                },
+                "dependencyMode": {
+                  "enum": ["new", "update"],
+                  "description": "Controls how a field's control is refreshed when a dependency it `depends` on changes. 'new' remounts the control; 'update' keeps it mounted and updates its bound props in place. Defaults to 'new'."
                 }
               }
             },
@@ -293,6 +322,22 @@
               "type": "object",
               "properties": {
                 "updateDocumentTitle": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "ebPdf": {
+              "type": "object",
+              "properties": {
+                "sidebarStorage": {
+                  "enum": ["session", "local", "page"]
+                }
+              }
+            },
+            "ebIcon": {
+              "type": "object",
+              "properties": {
+                "inlineSvg": {
                   "type": "boolean"
                 }
               }
@@ -348,7 +393,14 @@
           "type": "object",
           "properties": {
             "placement": {
-              "enum": ["bottomLeft", "bottomCenter", "bottomRight", "topLeft", "topCenter", "topRight"]
+              "enum": [
+                "bottomLeft",
+                "bottomCenter",
+                "bottomRight",
+                "topLeft",
+                "topCenter",
+                "topRight"
+              ]
             },
             "trigger": {
               "enum": ["click", "hover", "contextmenu"]
@@ -481,6 +533,28 @@
         }
       }
     },
+    "ebChildrenPropsEbRouterScope": {
+      "type": "object",
+      "properties": {
+        "leadingPath": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          }
+        }
+      },
+      "required": ["leadingPath"]
+    },
     "ebChildrenPropsEbRouterPrompt": {
       "type": "object",
       "properties": {
@@ -551,6 +625,9 @@
           "type": "boolean"
         },
         "eventToToggle": {
+          "type": "string"
+        },
+        "popupClass": {
           "type": "string"
         }
       }
@@ -917,6 +994,14 @@
         "colon": {
           "type": "boolean"
         },
+        "uppercaseLabel": {
+          "type": "boolean",
+          "description": "Whether to render form field labels in uppercase. Defaults to false."
+        },
+        "dependencyMode": {
+          "enum": ["new", "update"],
+          "description": "Controls how a field's control is refreshed when a dependency it `depends` on changes. 'new' remounts the control; 'update' keeps it mounted and updates its bound props in place. Defaults to 'new'."
+        },
         "eventToSubmit": {
           "type": "string"
         },
@@ -1040,6 +1125,9 @@
         },
         "asset": {
           "type": "string"
+        },
+        "inlineSvg": {
+          "type": "boolean"
         },
         "type": {
           "enum": ["primary", "secondary", "success", "warning", "danger"]
@@ -1422,6 +1510,21 @@
         "hideColumnIcons": {
           "type": "boolean"
         },
+        "hideBorders": {
+          "type": "object",
+          "properties": {
+            "vertical": {
+              "type": "boolean"
+            },
+            "horizontal": {
+              "type": "boolean"
+            }
+          }
+        },
+        "uppercaseHeader": {
+          "type": "boolean",
+          "description": "Whether to render table header cells in uppercase. Supported by both eb-table and eb-table-v2. Defaults to false."
+        },
         "mobileSafe": {
           "type": "boolean"
         },
@@ -1442,6 +1545,12 @@
           ]
         },
         "columnsResizableByDefault": {
+          "type": "boolean"
+        },
+        "instantColumnsUpdate": {
+          "type": "boolean"
+        },
+        "isReadonlyDataSet": {
           "type": "boolean"
         },
         "title": {
@@ -1524,6 +1633,10 @@
               }
             }
           ]
+        },
+        "eventToRefreshContextMenu": {
+          "type": "string",
+          "description": "Event name to re-evaluate context-menu item visibility and disabled checks."
         },
         "eventToExpand": {
           "type": "string"
@@ -1948,6 +2061,10 @@
             "select": {
               "$ref": "#/definitions/emit",
               "description": "Callback signature: ($event: { item: EBTreeItem }) => unknown"
+            },
+            "expand": {
+              "$ref": "#/definitions/emit",
+              "description": "Callback signature: ($event: { expandedKeys: (string | number)[] }) => unknown"
             }
           }
         }
@@ -2137,6 +2254,11 @@
         "disableKeyboard": {
           "type": "boolean"
         },
+        "printShortcut": {
+          "type": "boolean",
+          "default": false,
+          "description": "Route window.print() and Ctrl/Cmd+P to this viewer. Toggle with the active document tab. The most recently enabled viewer takes precedence; disabling or unmounting it returns ownership to the previous enabled viewer. Native printing is restored when no enabled viewers remain. The print menu always prints its own PDF, regardless of this prop."
+        },
         "eventToFocus": {
           "type": "string"
         }
@@ -2200,6 +2322,70 @@
         },
         "height": {
           "type": "number"
+        }
+      }
+    },
+    "ebChildrenPropsEbDomPurify": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "Raw HTML content. It is sanitized by DOMPurify before rendering."
+        },
+        "config": {
+          "type": "object",
+          "description": "DOMPurify sanitize options, e.g. ALLOWED_TAGS, ADD_TAGS, ADD_ATTR, FORBID_TAGS, FORBID_ATTR. RETURN_DOM, RETURN_DOM_FRAGMENT, RETURN_TRUSTED_TYPE and IN_PLACE are not supported.",
+          "properties": {
+            "ALLOWED_TAGS": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "ALLOWED_ATTR": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "ADD_TAGS": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "ADD_ATTR": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "FORBID_TAGS": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "FORBID_ATTR": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "ALLOW_DATA_ATTR": {
+              "type": "boolean"
+            },
+            "ALLOW_ARIA_ATTR": {
+              "type": "boolean"
+            },
+            "KEEP_CONTENT": {
+              "type": "boolean"
+            },
+            "SAFE_FOR_TEMPLATES": {
+              "type": "boolean"
+            }
+          }
+        },
+        "tag": {
+          "type": "string",
+          "description": "HTML tag of the wrapper element",
+          "default": "div"
+        },
+        "class": {
+          "description": "CSS class(es) applied to the wrapper element",
+          "anyOf": [{ "type": "string" }, { "type": "array" }, { "type": "object" }]
+        },
+        "style": {
+          "description": "Inline styles applied to the wrapper element",
+          "anyOf": [{ "type": "string" }, { "type": "object" }]
         }
       }
     },
@@ -2420,6 +2606,32 @@
         }
       }
     },
+    "masterSearchConfig": {
+      "description": "Master search configuration for the header.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "object",
+              "properties": {
+                "open": {
+                  "$ref": "#/definitions/emit",
+                  "description": "Runs when the master search modal opens. No event payload."
+                },
+                "close": {
+                  "$ref": "#/definitions/emit",
+                  "description": "Runs when the master search modal closes. No event payload."
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "ebChildrenPropsEbLayoutMaster": {
       "type": "object",
       "properties": {
@@ -2437,6 +2649,9 @@
         },
         "showSearch": {
           "type": "boolean"
+        },
+        "masterSearch": {
+          "$ref": "#/definitions/masterSearchConfig"
         }
       }
     },
@@ -2458,6 +2673,9 @@
         "showSearch": {
           "type": "boolean"
         },
+        "masterSearch": {
+          "$ref": "#/definitions/masterSearchConfig"
+        },
         "hideMainHeaderInsideIframe": {
           "type": "boolean"
         },
@@ -2466,6 +2684,9 @@
         },
         "cache": {
           "type": "boolean"
+        },
+        "cacheKey": {
+          "type": "string"
         },
         "items": {
           "type": "array",
@@ -2488,6 +2709,9 @@
                 "type": "string"
               },
               "closable": {
+                "type": "boolean"
+              },
+              "hide": {
                 "type": "boolean"
               },
               "policy": {
@@ -2723,6 +2947,7 @@
         "eb-router-link",
         "eb-brand-logo",
         "eb-breadcrumb",
+        "eb-router-scope",
         "eb-router-prompt",
         "eb-if",
         "eb-hover-overlay",
@@ -2757,6 +2982,7 @@
         "eb-files-drop",
         "eb-singleton-component",
         "eb-html-viewer",
+        "eb-dom-purify",
         "eb-grid-items",
         "eb-kanban-board",
         "eb-layout-master",
@@ -2853,6 +3079,16 @@
             },
             "props": {
               "$ref": "#/definitions/ebChildrenPropsEbBreadcrumb"
+            }
+          }
+        },
+        {
+          "properties": {
+            "name": {
+              "const": "eb-router-scope"
+            },
+            "props": {
+              "$ref": "#/definitions/ebChildrenPropsEbRouterScope"
             }
           }
         },
@@ -3199,6 +3435,16 @@
         {
           "properties": {
             "name": {
+              "const": "eb-dom-purify"
+            },
+            "props": {
+              "$ref": "#/definitions/ebChildrenPropsEbDomPurify"
+            }
+          }
+        },
+        {
+          "properties": {
+            "name": {
               "const": "eb-grid-items"
             },
             "props": {
@@ -3341,6 +3587,9 @@
           "$ref": "#/definitions/emit"
         },
         "unload": {
+          "$ref": "#/definitions/emit"
+        },
+        "setup": {
           "$ref": "#/definitions/emit"
         },
         "emit": {
@@ -3579,6 +3828,12 @@
               }
             }
           ]
+        },
+        "abortTags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -3624,6 +3879,12 @@
         },
         "keepAlive": {
           "type": "boolean"
+        },
+        "abortTags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -3740,6 +4001,9 @@
           "type": "boolean"
         },
         "ellipsis": {
+          "type": "boolean"
+        },
+        "ellipsisInline": {
           "type": "boolean"
         },
         "multiLines": {

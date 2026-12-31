@@ -9,8 +9,10 @@ import { MODIFICATION_ACTIONS } from '../src/languageservice/services/yamlSchema
 import { EMPTY_SCHEMA_URL, DEFAULT_KUBERNETES_SCHEMA_VERSION } from '../src/languageservice/utils/schemaUrls.js';
 import { expect } from 'chai';
 import { ServiceSetup } from './utils/serviceSetup.js';
+import { DuplicateKeyError, propertyIsNotAllowed, StringTypeError } from './utils/errorMessages.js';
 import type { TestCustomSchemaProvider } from './utils/testHelper.js';
 import {
+  getDiagnosticMessage,
   SCHEMA_ID,
   setupLanguageService,
   setupSchemaIDTextDocument,
@@ -57,6 +59,82 @@ const schemaRequestServiceForURL = async (uri: string): Promise<string> => {
     throw error.responseText || error.toString();
   }
 };
+
+describe('Bundled eBuilder schemas', () => {
+  const sqlSchema = {
+    fileMatch: ['sql.*.yml'],
+    uri: 'https://ebuilder.macrosreply.info/schemas/ebuilder.configs.sql.schema.json',
+  };
+
+  it('validates fields merged from dot-prefixed SQL anchors without allowing duplicate merge keys', async () => {
+    const settings = new ServiceSetup().withValidate().withSchemaFileMatch(sqlSchema);
+    const { languageService } = setupLanguageService(settings.languageSettings);
+    const uri = 'file:///workspace/configs/sql.answerEATask.yml';
+    const content = `.main-ds: &main-ds
+  datasource: main
+.ados-auth: &ados-auth
+  authorize:
+    - policy: ados
+    - policy: office
+mutation:
+  mutation-answer-ea-task:
+    <<: [*main-ds, *ados-auth]`;
+    assert.deepStrictEqual(await languageService.doValidation(setupTextDocument(content, uri), false), []);
+
+    const invalid = setupTextDocument(content.replace('datasource: main', 'datasource: false'), uri);
+    assert.deepStrictEqual((await languageService.doValidation(invalid, false)).map(getDiagnosticMessage), [StringTypeError]);
+
+    const repeated = content.replace('[*main-ds, *ados-auth]', '*main-ds\n    <<: *ados-auth');
+    const diagnostics = await languageService.doValidation(setupTextDocument(repeated, uri), false);
+    assert.deepStrictEqual(diagnostics.map(getDiagnosticMessage), [DuplicateKeyError]);
+  });
+
+  it('allows dot-prefixed task anchors but rejects unknown root keys', async () => {
+    const settings = new ServiceSetup().withValidate().withSchemaFileMatch({
+      fileMatch: ['task.yml'],
+      uri: 'https://ebuilder.macrosreply.info/schemas/ebuilder.configs.task.schema.json',
+    });
+    const { languageService } = setupLanguageService(settings.languageSettings);
+    const uri = 'file:///workspace/configs/task.yml';
+    const content = '.shared: &shared\n  type: library\ntasks:\n  task-example:\n    <<: *shared';
+    assert.deepStrictEqual(await languageService.doValidation(setupTextDocument(content, uri), false), []);
+
+    const invalid = setupTextDocument(content.replace('.shared:', 'shared:'), uri);
+    const diagnostics = await languageService.doValidation(invalid, false);
+    assert.deepStrictEqual(diagnostics.map(getDiagnosticMessage), [propertyIsNotAllowed('shared')]);
+  });
+
+  it('suggests SQL query post steps and requires a task for each step', async () => {
+    const settings = new ServiceSetup().withValidate().withCompletion().withSchemaFileMatch(sqlSchema);
+    const { languageService } = setupLanguageService(settings.languageSettings);
+    const uri = 'file:///workspace/configs/sql.orders.yml';
+    const query = 'query:\n  query-orders:\n    ';
+    const document = setupTextDocument(`${query}po`, uri);
+    const completions = await languageService.doComplete(document, document.positionAt(document.getText().length), false);
+    assert.ok(completions.items.some((item) => item.label === 'post'));
+
+    const step = `${query}post:\n      - key: notify`;
+    const invalid = await languageService.doValidation(setupTextDocument(step, uri), false);
+    assert.deepStrictEqual(invalid.map(getDiagnosticMessage), ['Missing property "task".']);
+    const valid = setupTextDocument(`${step}\n        task: task-notify`, uri);
+    assert.deepStrictEqual(await languageService.doValidation(valid, false), []);
+  });
+
+  it('validates resource methods from the bundled schema without affecting unrelated YAML', async () => {
+    const settings = new ServiceSetup().withValidate().withSchemaFileMatch({
+      fileMatch: ['resource.yml'],
+      uri: 'https://ebuilder.macrosreply.info/schemas/ebuilder.configs.resource.schema.json',
+    });
+    const { languageService } = setupLanguageService(settings.languageSettings);
+    const content = 'resource:\n  - method: invalid';
+    const resource = setupTextDocument(content, 'file:///workspace/configs/resource.yml');
+    const diagnostics = await languageService.doValidation(resource, false);
+    assert.strictEqual(diagnostics.length, 1);
+    assert.match(getDiagnosticMessage(diagnostics[0]), /Valid values: "get", "post"/);
+    const other = setupTextDocument(content, 'file:///workspace/other.yml');
+    assert.deepStrictEqual(await languageService.doValidation(other, false), []);
+  });
+});
 
 describe('JSON Schema', () => {
   let languageSettingsSetup: ServiceSetup;

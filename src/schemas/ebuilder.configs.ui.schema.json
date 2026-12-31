@@ -28,6 +28,9 @@
     },
     "manifest": {
       "$ref": "#/definitions/appUIConfigsManifest"
+    },
+    "engineStartPage": {
+      "$ref": "#/definitions/appUIConfigEngineStartPage"
     }
   },
   "additionalProperties": false,
@@ -50,6 +53,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "iconKit": {
+          "type": "string",
+          "description": "Default Font Awesome icon kit prefix used by UI components (e.g., 'fas', 'fal')",
+          "default": "fas"
+        },
         "default": {
           "type": "string",
           "description": "Default theme name"
@@ -63,7 +71,7 @@
         },
         "customThemes": {
           "type": "array",
-          "description": "Custom theme configurations",
+          "description": "Custom theme configurations. Each item supports 'name' and 'token' (antdv theme token), plus optional 'overrides' (CSS variable overrides), 'headerStyle' (raw CSS injected in a separate style element after the eBuilder CSS variables; 'url(asset,<file>)' is resolved to the app asset URL), and 'stylesheetLinks' (URLs added as <link rel=\"stylesheet\"> tags; 'asset,<css_file>' items are resolved to the app asset URL)",
           "items": {
             "type": "object",
             "additionalProperties": true
@@ -119,6 +127,46 @@
         },
         "icons": {
           "$ref": "#/definitions/appUIConfigsManifestIcons"
+        }
+      }
+    },
+    "appUIConfigEngineStartPageLink": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Link label shown on engine start page"
+        },
+        "href": {
+          "type": "string",
+          "description": "Link URL shown on engine start page"
+        },
+        "target": {
+          "type": "string",
+          "description": "Optional HTML target attribute. Currently supports '_blank' to open in a new tab."
+        }
+      },
+      "required": [
+        "title",
+        "href"
+      ]
+    },
+    "appUIConfigEngineStartPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hidden": {
+          "type": "boolean",
+          "description": "Hide this app from engine start page app list",
+          "default": false
+        },
+        "links": {
+          "type": "array",
+          "description": "Custom links to display on engine start page",
+          "items": {
+            "$ref": "#/definitions/appUIConfigEngineStartPageLink"
+          }
         }
       }
     }
