@@ -766,6 +766,38 @@ jsExpression: |
         assert.equal(edits[0].newText, expected);
       });
 
+      it('Formatting treats configs/sql.yml and configs/sql.yaml as SQL config files', async () => {
+        const content = `key: divisionIdxCondition
+jsExpression: |
+  \${{
+      return !!\${divisionIdx} ? 'yes' : 'no';
+  }}
+`;
+        const expected = `key: divisionIdxCondition
+jsExpression: |
+  \${{
+    return !!\${divisionIdx} ? 'yes' : 'no'
+  }}
+`;
+
+        const formatAt = async (uri: string): Promise<string> => {
+          const testTextDocument = setupTextDocument(content, uri);
+          yamlSettings.documents = new TextDocumentTestManager();
+          (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
+          yamlSettings.yamlFormatterSettings = { singleQuote: true, trailingComma: false };
+          const edits = await languageHandler.formatterHandler({
+            options: { tabSize: 2, insertSpaces: true, singleQuote: true, trailingComma: false },
+            textDocument: testTextDocument,
+          });
+          return edits.length ? edits[0].newText : content;
+        };
+
+        assert.equal(await formatAt('file:///workspace/configs/sql.yml'), expected);
+        assert.equal(await formatAt('file:///workspace/configs/sql.yaml'), expected);
+        // Control: not an SQL config, so the eBuilder placeholder stays invalid JS and the block is untouched.
+        assert.equal(await formatAt('file:///workspace/configs/sqlx.yml'), content);
+      });
+
       it('Formatting handles ${variable} syntax in SQL config files (inline)', async () => {
         const content = `key: test
 value: \${{ const x = \${myVar} + 1; return x * 2 }}
