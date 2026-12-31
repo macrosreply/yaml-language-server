@@ -294,6 +294,42 @@ list:
         assert.equal(edits[0].newText, expected);
       });
 
+      it('Formatting turns a quoted inline expression into a | block when formatting would add the YAML quote', async () => {
+        const content = [
+          'a:',
+          `  label: '\${{ $x ? "Yes" : "No" }}' # note`,
+          '  items:',
+          `    - '\${{ $y ? "a" : b }}'`,
+          `    - key: "\${{ $z ? 'c' : d }}"`,
+          `  title: 'Hello \${{ $x ? "a" : b }}'`,
+          '',
+        ].join('\n');
+
+        for (const tabSize of [2, 4]) {
+          const options = { tabSize, singleQuote: true };
+          const i = (n: number): string => ' '.repeat(n * tabSize);
+          const expected = [
+            'a:',
+            `${i(1)}label: | # note`,
+            `${i(2)}\${{`,
+            `${i(3)}$x ? 'Yes' : 'No'`,
+            `${i(2)}}}`,
+            `${i(1)}items:`,
+            `${i(2)}- |`,
+            `${i(3)}\${{`,
+            `${i(4)}$y ? 'a' : b`,
+            `${i(3)}}}`,
+            `${i(2)}- key: "\${{ $z ? 'c' : d }}"`,
+            `${i(1)}title: 'Hello \${{ $x ? "a" : b }}'`,
+            '',
+          ].join('\n');
+
+          const edits = await parseSetup(content, options);
+          assert.equal(edits[0].newText, expected, `tabSize ${tabSize}`);
+          assert.deepEqual(await parseSetup(expected, options), [], `stable with tabSize ${tabSize}`);
+        }
+      });
+
       it('Formatting does not add defensive leading semicolon for embedded arrow function expression', async () => {
         const content = `- path: ""
   redirect: |

@@ -81,6 +81,14 @@ function createQuotePlugin(preserveQuotes: boolean): Plugin {
 const consistentQuotesPlugin = createQuotePlugin(false);
 const preserveQuotesPlugin = createQuotePlugin(true);
 
+interface QuotedScalar {
+  quote: "'" | '"';
+  /** Index of the opening quote. */
+  start: number;
+  /** Index of the closing quote. */
+  end: number;
+}
+
 export class YAMLFormatter {
   private formatterEnabled = true;
 
@@ -147,7 +155,8 @@ export class YAMLFormatter {
         formatted,
         options,
         resolvedConfig,
-        document.uri
+        document.uri,
+        prettierOptions.tabWidth
       );
       const formattedWithEmbeddedJs = await this.formatEmbeddedJavaScriptBlocks(
         formattedWithInlineEmbeddedJs,
@@ -167,29 +176,34 @@ export class YAMLFormatter {
     }
   }
 
+  /**
+   * When formatting would put the quote character of the enclosing YAML-quoted scalar into the code
+   * (e.g. `'${{ a ? "x" : b }}'` with `singleQuote`), the scalar would no longer be valid YAML.
+   * A scalar holding only that expression is rewritten as a `|` block; otherwise it is left unchanged.
+   */
   private async formatInlineEmbeddedJavaScriptExpressions(
     text: string,
     options: Partial<FormattingOptions> & CustomFormatterOptions,
     resolvedConfig: Options | null,
-    documentUri: string
+    documentUri: string,
+    yamlTabWidth: number
   ): Promise<string> {
     const lines = text.split(/\r?\n/);
+    const output: string[] = [];
     const expressionPattern = /\$\{\{([\s\S]*?)\}\}/g;
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (!line.includes('${{')) {
-        continue;
-      }
-
+    for (const line of lines) {
       // Block scalar delimiters are handled by formatEmbeddedJavaScriptBlocks.
-      if (line.trim() === '${{' || line.trim() === '}}') {
+      if (!line.includes('${{') || line.trim() === '${{' || line.trim() === '}}') {
+        output.push(line);
         continue;
       }
 
+      const quotedScalars = this.findQuotedScalars(line);
       let rebuilt = '';
       let lastIndex = 0;
       let changed = false;
+      let blockLines: string[] | null = null;
       let match: RegExpExecArray | null;
 
       while ((match = expressionPattern.exec(line)) !== null) {
@@ -216,6 +230,17 @@ export class YAMLFormatter {
           }
 
           replacement = `\${{ ${inlineInner} }}`;
+
+          const start = match.index;
+          const scalar = quotedScalars.find((s) => s.start < start && start + original.length <= s.end);
+          if (scalar && inlineInner.includes(scalar.quote)) {
+            blockLines = this.toBlockScalar(line, scalar, original, inlineInner, yamlTabWidth);
+            if (blockLines) {
+              expressionPattern.lastIndex = 0;
+              break;
+            }
+            replacement = original;
+          }
         }
 
         if (replacement !== original) {
@@ -226,13 +251,109 @@ export class YAMLFormatter {
         lastIndex = match.index + original.length;
       }
 
-      if (changed) {
-        rebuilt += line.slice(lastIndex);
-        lines[i] = rebuilt;
+      if (blockLines) {
+        output.push(...blockLines);
+      } else {
+        output.push(changed ? rebuilt + line.slice(lastIndex) : line);
       }
     }
 
-    return lines.join('\n');
+    return output.join('\n');
+  }
+
+  /** Finds YAML-quoted scalars on a line, treating unquoted `${{ ... }}` expressions as opaque. */
+  private findQuotedScalars(line: string): QuotedScalar[] {
+    const scalars: QuotedScalar[] = [];
+    let i = 0;
+
+    while (i < line.length) {
+      const char = line[i];
+
+      if (line.startsWith('${{', i)) {
+        const close = line.indexOf('}}', i + 3);
+        if (close === -1) {
+          break;
+        }
+        i = close + 2;
+        continue;
+      }
+
+      if (char === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+        break;
+      }
+
+      if ((char === "'" || char === '"') && this.startsScalar(line, i)) {
+        const end = this.findClosingQuote(line, i + 1, char);
+        if (end === -1) {
+          break;
+        }
+        scalars.push({ quote: char, start: i, end });
+        i = end + 1;
+        continue;
+      }
+
+      i++;
+    }
+
+    return scalars;
+  }
+
+  /** A quote opens a scalar only at a value position: line start or after `:`, `-`, `[`, `{` or `,`. */
+  private startsScalar(line: string, index: number): boolean {
+    const before = line.slice(0, index);
+    if (before.length && !/\s$/.test(before) && !/[[{,]$/.test(before)) {
+      return false;
+    }
+    const previous = before.trimEnd().slice(-1);
+    return previous === '' || ':-[{,'.includes(previous);
+  }
+
+  private findClosingQuote(line: string, from: number, quote: string): number {
+    for (let i = from; i < line.length; i++) {
+      if (quote === '"' && line[i] === '\\') {
+        i++;
+      } else if (line[i] === quote) {
+        if (quote === "'" && line[i + 1] === "'") {
+          i++;
+        } else {
+          return i;
+        }
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Rewrites `key: '${{ code }}'` (or `- '${{ code }}'`) as a `|` block with `${{` and `}}` on their
+   * own lines, indented the way Prettier indents block scalars. Returns null when the scalar holds
+   * more than the expression or the line has an unsupported shape.
+   */
+  private toBlockScalar(line: string, scalar: QuotedScalar, expression: string, code: string, tabWidth: number): string[] | null {
+    if (line.slice(scalar.start + 1, scalar.end).trim() !== expression) {
+      return null;
+    }
+
+    const rest = line.slice(scalar.end + 1).trim();
+    if (rest && !rest.startsWith('#')) {
+      return null;
+    }
+
+    const prefix = line.slice(0, scalar.start);
+    const shape = /^(\s*)((?:-\s+)*)([^\s#'"[\]{},?-][^#'"[\]{}]*:\s+)?$/.exec(prefix);
+    if (!shape || (!shape[2] && !shape[3])) {
+      return null;
+    }
+
+    const [, indent, sequence, key] = shape;
+    const anchorColumn = key ? indent.length + sequence.length : indent.length + sequence.trimEnd().length - 1;
+    const contentIndent = ' '.repeat(anchorColumn + tabWidth);
+
+    return [
+      `${prefix.trimEnd()} |${rest ? ` ${rest}` : ''}`,
+      `${contentIndent}\${{`,
+      ...code.split('\n').map((codeLine) => `${contentIndent}${' '.repeat(tabWidth)}${codeLine}`),
+      `${contentIndent}}}`,
+    ];
   }
 
   private async formatEmbeddedJavaScriptBlocks(
