@@ -152,7 +152,13 @@
       }
     }
   },
-  "additionalProperties": false,
+  "additionalProperties": {
+    "type": "object",
+    "description": "Allows anchors",
+    "propertyNames": {
+      "pattern": "^\\..+$"
+    }
+  },
   "definitions": {
     "authorize": {
       "type": "object",

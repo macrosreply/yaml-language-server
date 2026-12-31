@@ -952,6 +952,50 @@ value: \${{ const x = \${myVar} + 1 }}
 
         assert.equal(edits[0].newText, expected);
       });
+
+      it('Formatting handles ${variable} with typeof operator in SQL config files (block scalar)', async () => {
+        const content = `pre:
+  - key: bpNrFromLabel
+    checksBefore:
+      - if: \${{ typeof \${bpLabel} !== 'undefined'   }}
+    jsExpression: |
+      \${{
+        const bpNrPart = \${bpLabel}.split('-')[0]?.trim() || '';
+        
+        if (!bpNrPart) {
+          throwEBResponseException("");   
+          return;
+        }
+      }}
+`;
+
+        const testTextDocument = setupTextDocument(content, 'file:///workspace/configs/sql.ebuilder.yml');
+        yamlSettings.documents = new TextDocumentTestManager();
+        (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
+        yamlSettings.yamlFormatterSettings = { singleQuote: true, trailingComma: false };
+
+        const edits = await languageHandler.formatterHandler({
+          options: { tabSize: 2, insertSpaces: true, singleQuote: true, trailingComma: false },
+          textDocument: testTextDocument,
+        });
+
+        const expected = `pre:
+  - key: bpNrFromLabel
+    checksBefore:
+      - if: \${{ typeof \${bpLabel} !== 'undefined' }}
+    jsExpression: |
+      \${{
+        const bpNrPart = \${bpLabel}.split('-')[0]?.trim() || ''
+
+        if (!bpNrPart) {
+          throwEBResponseException('')
+          return
+        }
+      }}
+`;
+
+        assert.equal(edits[0].newText, expected);
+      });
     });
   });
 });

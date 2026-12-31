@@ -3355,7 +3355,12 @@
                 "type": "number"
               },
               "handler": {
-                "$ref": "#/definitions/emit"
+                "anyOf": [
+                  { "type": "string" },
+                  {
+                    "$ref": "#/definitions/emit"
+                  }
+                ]
               }
             }
           }
@@ -3369,7 +3374,12 @@
                 "$ref": "#/definitions/any"
               },
               "handler": {
-                "$ref": "#/definitions/emit"
+                "anyOf": [
+                  { "type": "string" },
+                  {
+                    "$ref": "#/definitions/emit"
+                  }
+                ]
               }
             }
           }
