@@ -2,15 +2,16 @@
  *  Copyright (c) Red Hat. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { setupLanguageService, setupTextDocument } from './utils/testHelper';
-import { ServiceSetup } from './utils/serviceSetup';
-import { createExpectedError } from './utils/verifyError';
-import * as assert from 'assert';
-import { Diagnostic } from 'vscode-languageserver-types';
-import { LanguageService } from '../src/languageservice/yamlLanguageService';
-import { ValidationHandler } from '../src/languageserver/handlers/validationHandlers';
 
-// Defines a Mocha test describe to group tests of similar kind together
+import { describe, it, before } from 'node:test';
+import { setupLanguageService, setupTextDocument } from './utils/testHelper.js';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import { createExpectedError } from './utils/verifyError.js';
+import assert from 'assert';
+import type { Diagnostic } from 'vscode-languageserver-types';
+import type { LanguageService } from '../src/languageservice/yamlLanguageService.js';
+import type { ValidationHandler } from '../src/languageserver/handlers/validationHandlers.js';
+
 describe('Custom Tag tests Tests', () => {
   let languageSettingsSetup: ServiceSetup;
   let languageService: LanguageService;
@@ -33,67 +34,49 @@ describe('Custom Tag tests Tests', () => {
   }
 
   describe('Test that validation does not throw errors', function () {
-    it('Custom Tags without type not specified', (done) => {
+    it('Custom Tags without type not specified', async () => {
       const content = 'scalar_test: !Test test_example';
-      const validator = parseSetup(content, ['!Test']);
-      validator
-        .then(function (result) {
-          assert.equal(result.length, 0);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, ['!Test']);
+      assert.equal(result.length, 0);
     });
 
-    it('Custom Tags with one type', (done) => {
+    it('Custom Tags with one type', async () => {
       const content = 'resolvers: !Ref\n  - test';
-      const validator = parseSetup(content, ['!Ref sequence']);
-      validator
-        .then(function (result) {
-          assert.equal(result.length, 0);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, ['!Ref sequence']);
+      assert.equal(result.length, 0);
     });
 
-    it('Custom Tags with multiple types', (done) => {
+    it('Custom Tags with multiple types', async () => {
       const content = 'resolvers: !Ref\n  - test';
-      const validator = parseSetup(content, ['!Ref sequence', '!Ref mapping', '!Ref scalar']);
-      validator
-        .then(function (result) {
-          assert.equal(result.length, 0);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, ['!Ref sequence', '!Ref mapping', '!Ref scalar']);
+      assert.equal(result.length, 0);
     });
 
-    it('Allow multiple different custom tag types with different use', (done) => {
+    it('Custom Tags with input and return types', async () => {
+      const content = 'resolvers: !Ref\n  - test';
+      const result = await parseSetup(content, ['!Ref sequence:string']);
+      assert.equal(result.length, 0);
+    });
+
+    it('Allow multiple different custom tag types with different use', async () => {
       const content = '!test\nhello: !test\n  world';
-      const validator = parseSetup(content, ['!test scalar', '!test mapping']);
-      validator
-        .then(function (result) {
-          assert.equal(result.length, 0);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, ['!test scalar', '!test mapping']);
+      assert.equal(result.length, 0);
     });
 
-    it('Allow multiple different custom tag types with multiple different uses', (done) => {
+    it('Allow multiple different custom tag types with multiple different uses', async () => {
       const content = '!test\nhello: !test\n  world\nsequence: !ref\n  - item1';
-      const validator = parseSetup(content, ['!test scalar', '!test mapping', '!ref sequence', '!ref mapping']);
-      validator
-        .then(function (result) {
-          assert.equal(result.length, 0);
-        })
-        .then(done, done);
+      const result = await parseSetup(content, ['!test scalar', '!test mapping', '!ref sequence', '!ref mapping']);
+      assert.equal(result.length, 0);
     });
   });
 
   describe('Test that validation does throw errors', function () {
-    it('Error when custom tag is not available', (done) => {
+    it('Error when custom tag is not available', async () => {
       const content = '!test';
-      const validator = parseSetup(content, []);
-      validator
-        .then(function (result) {
-          assert.equal(result.length, 1);
-          assert.deepEqual(result[0], createExpectedError('Unresolved tag: !test', 0, 0, 0, 5));
-        })
-        .then(done, done);
+      const result = await parseSetup(content, []);
+      assert.equal(result.length, 1);
+      assert.deepEqual(result[0], createExpectedError('Unresolved tag: !test', 0, 0, 0, 5));
     });
   });
 });

@@ -3,8 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Connection } from 'vscode-languageserver';
-import {
+import type {
+  CancellationToken,
+  Connection,
+  Disposable,
   CodeActionParams,
   DidChangeWatchedFilesParams,
   DocumentFormattingParams,
@@ -19,8 +21,8 @@ import {
   DefinitionParams,
   PrepareRenameParams,
   RenameParams,
-} from 'vscode-languageserver-protocol';
-import {
+} from 'vscode-languageserver';
+import type {
   CodeAction,
   CodeLens,
   CompletionItem,
@@ -38,15 +40,15 @@ import {
   TextEdit,
   WorkspaceEdit,
 } from 'vscode-languageserver-types';
-import { LanguageModes, getLanguageModes, isCompletionItemData } from '../../embeddedlanguage/modes/languageModes';
-import { isKubernetesAssociatedDocument } from '../../languageservice/parser/isKubernetes';
-import { Telemetry } from '../../languageservice/telemetry';
-import { LanguageService } from '../../languageservice/yamlLanguageService';
-import { SettingsState } from '../../yamlSettings';
-import { ValidationHandler } from './validationHandlers';
-import { ResultLimitReachedNotification } from '../../requestTypes';
+import type { LanguageModes } from '../../embeddedlanguage/modes/languageModes.js';
+import { getLanguageModes, isCompletionItemData } from '../../embeddedlanguage/modes/languageModes.js';
+import { isKubernetesAssociatedDocument } from '../../languageservice/parser/isKubernetes.js';
+import type { CustomFormatterOptions, LanguageService } from '../../languageservice/yamlLanguageService.js';
+import type { SettingsState } from '../../yamlSettings.js';
+import type { ValidationHandler } from './validationHandlers.js';
+import { ResultLimitReachedNotification } from '../../requestTypes.js';
 import * as path from 'path';
-import { TextDocument } from 'vscode-languageserver-textdocument';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
 
 export class LanguageHandlers {
   private languageService: LanguageService;
@@ -60,8 +62,7 @@ export class LanguageHandlers {
     private readonly connection: Connection,
     languageService: LanguageService,
     yamlSettings: SettingsState,
-    validationHandler: ValidationHandler,
-    telemetry: Telemetry
+    validationHandler: ValidationHandler
   ) {
     this.languageService = languageService;
     this.yamlSettings = yamlSettings;
@@ -80,19 +81,19 @@ export class LanguageHandlers {
       },
     };
 
-    this.languageModes = getLanguageModes(workspace, telemetry);
+    this.languageModes = getLanguageModes(workspace);
   }
 
   public registerHandlers(): void {
     this.connection.onDocumentLinks((params) => this.documentLinkHandler(params));
-    this.connection.onDocumentSymbol((documentSymbolParams) => this.documentSymbolHandler(documentSymbolParams));
+    this.connection.onDocumentSymbol((params, token) => this.withItemLimit(token, () => this.documentSymbolHandler(params)));
     this.connection.onDocumentFormatting((formatParams) => this.formatterHandler(formatParams));
     this.connection.onHover((textDocumentPositionParams) => this.hoverHandler(textDocumentPositionParams));
     this.connection.onCompletionResolve((completionResolveParams) => this.completionResolveHandler(completionResolveParams));
     this.connection.onSignatureHelp((signatureHelpParams) => this.signatureHelpHandler(signatureHelpParams));
     this.connection.onCompletion((textDocumentPosition) => this.completionHandler(textDocumentPosition));
     this.connection.onDidChangeWatchedFiles((change) => this.watchedFilesHandler(change));
-    this.connection.onFoldingRanges((params) => this.foldingRangeHandler(params));
+    this.connection.onFoldingRanges((params, token) => this.withItemLimit(token, () => this.foldingRangeHandler(params)));
     this.connection.onSelectionRanges((params) => this.selectionRangeHandler(params));
     this.connection.onCodeAction((params) => this.codeActionHandler(params));
     this.connection.onDocumentOnTypeFormatting((params) => this.formatOnTypeHandler(params));
@@ -107,6 +108,22 @@ export class LanguageHandlers {
     this.yamlSettings.documents.onDidClose((event) => {
       this.cancelLimitExceededWarnings(event.document.uri);
       this.languageModes.onDocumentRemoved(event.document);
+    });
+  }
+
+  private withItemLimit<T>(token: CancellationToken, provide: () => T | Promise<T>): T | Promise<T | undefined> {
+    const { hasConfigurationCapability, itemLimitReady } = this.yamlSettings;
+    if (!hasConfigurationCapability || !itemLimitReady) {
+      return provide();
+    }
+
+    let listener: Disposable;
+    const cancelled = new Promise<void>((resolve) => {
+      listener = token.onCancellationRequested(resolve);
+    });
+    return Promise.race([itemLimitReady, cancelled]).then(() => {
+      listener.dispose();
+      return token.isCancellationRequested ? undefined : provide();
     });
   }
 
@@ -156,14 +173,14 @@ export class LanguageHandlers {
       return [];
     }
 
-    const formatEnabled = await this.resolveFormatterState(document);
-    if (!formatEnabled) {
+    const formatterSettings = await this.resolveFormatterSettings(document);
+    if (formatterSettings.enable === false) {
       return [];
     }
 
     const customFormatterSettings = {
       tabWidth: formatParams.options.tabSize,
-      ...this.yamlSettings.yamlFormatterSettings,
+      ...formatterSettings,
     };
 
     return this.languageService.doFormat(document, customFormatterSettings);
@@ -281,14 +298,14 @@ export class LanguageHandlers {
       return;
     }
 
-    const capabilities = this.yamlSettings.capabilities.textDocument.foldingRange;
-    const rangeLimit = this.yamlSettings.maxItemsComputed || capabilities.rangeLimit;
+    const capabilities = this.yamlSettings.capabilities?.textDocument?.foldingRange;
+    const rangeLimit = this.yamlSettings.maxItemsComputed || capabilities?.rangeLimit;
     const onRangeLimitExceeded = this.onResultLimitExceeded(textDocument.uri, rangeLimit, 'folding ranges');
 
     const context = {
       rangeLimit,
       onRangeLimitExceeded,
-      lineFoldingOnly: capabilities.lineFoldingOnly,
+      lineFoldingOnly: capabilities?.lineFoldingOnly,
     };
 
     return this.languageService.getFoldingRanges(textDocument, context);
@@ -312,7 +329,8 @@ export class LanguageHandlers {
     return this.languageService.getCodeAction(textDocument, params);
   }
 
-  codeLensHandler(params: CodeLensParams): PromiseLike<CodeLens[] | undefined> | CodeLens[] | undefined {
+  async codeLensHandler(params: CodeLensParams): Promise<CodeLens[] | undefined> {
+    await this.yamlSettings.configurationPullPromise;
     const textDocument = this.yamlSettings.documents.get(params.textDocument.uri);
     if (!textDocument) {
       return;
@@ -392,18 +410,31 @@ export class LanguageHandlers {
     };
   }
 
-  private async resolveFormatterState(document: TextDocument): Promise<boolean> {
-    const fallback = this.yamlSettings.yamlFormatterSettings.enable !== false;
+  private async resolveFormatterSettings(document: TextDocument): Promise<CustomFormatterOptions> {
+    const fallback = this.yamlSettings.yamlFormatterSettings;
     if (this.yamlSettings.hasConfigurationCapability && this.connection.workspace?.getConfiguration) {
       try {
-        const scopedLanguageSettings = await this.connection.workspace.getConfiguration({
-          section: `[${document.languageId}]`,
-          scopeUri: document.uri,
-        });
+        const [scopedFormatterSettings, scopedLanguageSettings] = await this.connection.workspace.getConfiguration([
+          {
+            section: 'yaml.format',
+            scopeUri: document.uri,
+          },
+          {
+            section: `[${document.languageId}]`,
+            scopeUri: document.uri,
+          },
+        ]);
+
+        const resolvedSettings = {
+          ...fallback,
+          ...(scopedFormatterSettings ?? {}),
+        };
 
         if (typeof scopedLanguageSettings?.['yaml.format.enable'] === 'boolean') {
-          return scopedLanguageSettings['yaml.format.enable'];
+          resolvedSettings.enable = scopedLanguageSettings['yaml.format.enable'];
         }
+
+        return resolvedSettings;
       } catch {
         // ignore and fall back to global setting
       }

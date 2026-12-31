@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import {
+import type {
   CompletionItem,
   CompletionList,
   Definition,
@@ -13,11 +13,9 @@ import {
   SignatureHelp,
   WorkspaceFolder,
 } from 'vscode-languageserver';
-import { TextDocument } from 'vscode-languageserver-textdocument';
-import { Telemetry } from '../../languageservice/telemetry';
-import { LanguageModelCache, getLanguageModelCache } from '../languageModelCache';
-import { YamlEmbeddedDocument, getYamlEmbeddedDocument } from './embeddedSupport';
-import { getJavaScriptMode } from './javascriptMode';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
+import { getYamlEmbeddedDocument } from './embeddedSupport.js';
+import { getJavaScriptMode } from './javascriptMode.js';
 
 export {
   Color,
@@ -71,6 +69,7 @@ export type CompletionItemData = {
   offset: number;
 };
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function isCompletionItemData(value: any): value is CompletionItemData {
   return value && typeof value.languageId === 'string' && typeof value.uri === 'string' && typeof value.offset === 'number';
 }
@@ -113,22 +112,14 @@ export interface LanguageModeRange extends Range {
   attributeValue?: boolean;
 }
 
-export function getLanguageModes(workspace: Workspace, telemetry: Telemetry): LanguageModes {
-  const yamlEmbeddedDocument = getLanguageModelCache<YamlEmbeddedDocument>(10, 60, (document) =>
-    getYamlEmbeddedDocument(document, workspace, telemetry)
-  );
-
-  let modelCaches: LanguageModelCache<any>[] = [];
-  modelCaches.push(yamlEmbeddedDocument);
-
+export function getLanguageModes(workspace: Workspace): LanguageModes {
   let modes = Object.create(null);
 
   modes['javascript'] = getJavaScriptMode('javascript', workspace);
 
   return {
     getModeAtPosition(document: TextDocument, position: Position): LanguageMode | undefined {
-      const languageId = yamlEmbeddedDocument.get(document).getLanguageAtPosition(position);
-      // const languageId = getYamlEmbeddedDocument(document, workspace, telemetry).getLanguageAtPosition(position);
+      const languageId = getYamlEmbeddedDocument(document).getLanguageAtPosition(position);
 
       if (languageId) {
         return modes[languageId];
@@ -136,14 +127,11 @@ export function getLanguageModes(workspace: Workspace, telemetry: Telemetry): La
       return undefined;
     },
     onDocumentRemoved(document: TextDocument) {
-      modelCaches.forEach((mc) => mc.onDocumentRemoved(document));
       for (const mode in modes) {
         modes[mode].onDocumentRemoved(document);
       }
     },
     dispose(): void {
-      modelCaches.forEach((mc) => mc.dispose());
-      modelCaches = [];
       for (const mode in modes) {
         modes[mode].dispose();
       }

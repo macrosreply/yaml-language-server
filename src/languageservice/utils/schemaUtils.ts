@@ -1,23 +1,33 @@
 import { URI } from 'vscode-uri';
-import { JSONSchema } from '../jsonSchema';
+import type { JSONSchema } from '../jsonSchema.js';
 import * as path from 'path';
 
-export function getSchemaTypeName(schema: JSONSchema): string {
+export function getSchemaTypeName(schema: JSONSchema, ignoreFileNameRefs = false): string {
   const closestTitleWithType = schema.type && schema.closestTitle;
   if (schema.title) {
     return schema.title;
   }
-  if (schema.$id) {
+  if (schema.$id && !(ignoreFileNameRefs && isSchemaFileRef(schema.$id))) {
     return getSchemaRefTypeTitle(schema.$id);
   }
-  if (schema.$ref || schema._$ref) {
-    return getSchemaRefTypeTitle(schema.$ref || schema._$ref);
+  const ref = schema.$ref || schema._$ref;
+  if (ref && !(ignoreFileNameRefs && isSchemaFileRef(ref))) {
+    return getSchemaRefTypeTitle(ref);
   }
   return Array.isArray(schema.type)
     ? schema.type.join(' | ')
     : closestTitleWithType
       ? schema.type.concat('(', schema.closestTitle, ')')
       : schema.type || schema.closestTitle; //object
+}
+
+/**
+ * A `$id`/`$ref` pointing at a whole schema document (no `#/...` fragment) yields a
+ * plain file name such as `schema1.json` or `schema1.schema.json`, which is a schema
+ * file name rather than a type name.
+ */
+function isSchemaFileRef($ref: string): boolean {
+  return !$ref.includes('#');
 }
 
 /**
@@ -45,9 +55,13 @@ export function getSchemaRefTypeTitle($ref: string): string {
 
 export function getSchemaTitle(schema: JSONSchema, url: string): string {
   const uri = URI.parse(url);
-  let baseName = path.basename(uri.fsPath);
-  if (!path.extname(uri.fsPath)) {
-    baseName += '.json';
+  const baseName = path.basename(uri.fsPath);
+  const fragmentName = uri.fragment.split('/').filter(Boolean).pop();
+  const kubernetesVersion = uri.path.match(/\/(v\d+\.\d+\.\d+)-standalone-strict\/(?:_definitions|all)\.json$/)?.[1];
+  if (kubernetesVersion) {
+    return fragmentName
+      ? `${fragmentName.split('.').pop()} (Kubernetes ${kubernetesVersion})`
+      : `Kubernetes ${kubernetesVersion}`;
   }
   if (Object.getOwnPropertyDescriptor(schema, 'name')) {
     return Object.getOwnPropertyDescriptor(schema, 'name').value + ` (${baseName})`;

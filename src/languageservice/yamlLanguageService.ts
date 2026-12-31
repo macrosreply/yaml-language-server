@@ -4,14 +4,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import {
-  YAMLSchemaService,
-  CustomSchemaProvider,
-  SchemaAdditions,
-  SchemaDeletions,
-  SchemaDeletionsAll,
-} from './services/yamlSchemaService';
-import {
+import type { CustomSchemaProvider, SchemaAdditions, SchemaDeletions, SchemaDeletionsAll } from './services/yamlSchemaService.js';
+import { YAMLSchemaService } from './services/yamlSchemaService.js';
+import type {
   Position,
   CodeAction,
   CompletionList,
@@ -28,14 +23,14 @@ import {
   Range,
   WorkspaceEdit,
 } from 'vscode-languageserver-types';
-import { JSONSchema } from './jsonSchema';
-import { YAMLDocumentSymbols } from './services/documentSymbols';
-import { YAMLHover } from './services/yamlHover';
-import { YAMLValidation } from './services/yamlValidation';
-import { YAMLFormatter } from './services/yamlFormatter';
-import { DocumentSymbolsContext } from 'vscode-json-languageservice';
-import { YamlLinks } from './services/yamlLinks';
-import {
+import type { JSONSchema } from './jsonSchema.js';
+import { YAMLDocumentSymbols } from './services/documentSymbols.js';
+import { YAMLHover } from './services/yamlHover.js';
+import { YAMLValidation } from './services/yamlValidation.js';
+import { YAMLFormatter } from './services/yamlFormatter.js';
+import type { DocumentSymbolsContext } from './jsonLanguageTypes.js';
+import { YamlLinks } from './services/yamlLinks.js';
+import type {
   ClientCapabilities,
   CodeActionParams,
   Connection,
@@ -44,26 +39,27 @@ import {
   PrepareRenameParams,
   RenameParams,
 } from 'vscode-languageserver';
-import { TextDocument } from 'vscode-languageserver-textdocument';
-import { getFoldingRanges } from './services/yamlFolding';
-import { FoldingRangesContext, SchemaVersions } from './yamlTypes';
-import { YamlCodeActions } from './services/yamlCodeActions';
-import { doDocumentOnTypeFormatting } from './services/yamlOnTypeFormatting';
-import { YamlCodeLens } from './services/yamlCodeLens';
-import { Telemetry } from './telemetry';
-import { YamlVersion } from './parser/yamlParser07';
-import { YamlCompletion } from './services/yamlCompletion';
-import { yamlDocumentsCache } from './parser/yaml-documents';
-import { SettingsState } from '../yamlSettings';
-import { JSONSchemaSelection } from '../languageserver/handlers/schemaSelectionHandlers';
-import { YamlDefinition } from './services/yamlDefinition';
-import { getSelectionRanges } from './services/yamlSelectionRanges';
-import { YamlRename } from './services/yamlRename';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
+import { getFoldingRanges } from './services/yamlFolding.js';
+import type { FoldingRangesContext, SchemaVersions } from './yamlTypes.js';
+import { YamlCodeActions } from './services/yamlCodeActions.js';
+import { doDocumentOnTypeFormatting } from './services/yamlOnTypeFormatting.js';
+import { YamlCodeLens } from './services/yamlCodeLens.js';
+import type { Telemetry } from './telemetry.js';
+import type { YamlVersion } from './parser/yamlParser07.js';
+import { YamlCompletion } from './services/yamlCompletion.js';
+import { yamlDocumentsCache } from './parser/yaml-documents.js';
+import type { SettingsState } from '../yamlSettings.js';
+import { JSONSchemaSelection } from '../languageserver/handlers/schemaSelectionHandlers.js';
+import { YamlDefinition } from './services/yamlDefinition.js';
+import { getSelectionRanges } from './services/yamlSelectionRanges.js';
+import { YamlRename } from './services/yamlRename.js';
 
 export enum SchemaPriority {
   SchemaStore = 1,
   SchemaAssociation = 2,
   Settings = 3,
+  SchemaDetectionDisabled = 4,
 }
 
 export interface SchemasSettings {
@@ -83,7 +79,6 @@ export interface LanguageSettings {
   completion?: boolean; //Setting for whether we want to have completion results
   format?: boolean; //Setting for whether we want to have the formatter or not
   isKubernetes?: boolean; //If true then its validating against kubernetes
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   schemas?: SchemasSettings[]; //List of schemas,
   customTags?: Array<string>; //Array of Custom Tags
   /**
@@ -125,6 +120,11 @@ export interface LanguageSettings {
    * If set enforce alphabetical ordering of keys in mappings.
    */
   keyOrdering?: boolean;
+
+  /**
+   * Show schema source URI in hover popups. Default is true.
+   */
+  hoverSchemaSource?: boolean;
 }
 
 export interface WorkspaceContextService {
@@ -144,7 +144,8 @@ export interface SchemaConfiguration {
    */
   uri: string;
   /**
-   * A list of file names that are associated to the schema. The '*' wildcard can be used. For example '*.schema.json', 'package.json'
+   * A list of glob patterns that associate files with the schema. Prefix a pattern with '!' to exclude matching files.
+   * For example '*.schema.json', 'package.json', '!foo*.schema.json'.
    */
   fileMatch?: string[];
   /**
@@ -154,8 +155,11 @@ export interface SchemaConfiguration {
   schema?: JSONSchema;
 }
 
+export type QuoteStyle = 'avoidEscapes' | 'consistent' | 'preserve';
+
 export interface CustomFormatterOptions {
   singleQuote?: boolean;
+  quoteStyle?: QuoteStyle;
   bracketSpacing?: boolean;
   trailingComma?: boolean;
   proseWrap?: string;
@@ -201,7 +205,7 @@ export function getLanguageService(params: {
   const schemaService = new YAMLSchemaService(params.schemaRequestService, params.workspaceContext, null, params.yamlSettings);
   const completer = new YamlCompletion(schemaService, params.clientCapabilities, yamlDocumentsCache, params.telemetry);
   const hover = new YAMLHover(schemaService, params.telemetry);
-  const yamlDocumentSymbols = new YAMLDocumentSymbols(schemaService, params.telemetry);
+  const yamlDocumentSymbols = new YAMLDocumentSymbols(params.telemetry);
   const yamlValidation = new YAMLValidation(schemaService, params.telemetry);
   const formatter = new YAMLFormatter();
   const yamlCodeActions = new YamlCodeActions(params.clientCapabilities);

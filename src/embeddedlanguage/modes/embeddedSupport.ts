@@ -1,7 +1,6 @@
-import { yamlDocumentsCache } from '../../languageservice/parser/yaml-documents';
-import { Telemetry } from '../../languageservice/telemetry';
-import { matchOffsetToDocument } from '../../languageservice/utils/arrUtils';
-import { Position, TextDocument, Workspace } from './languageModes';
+import { yamlDocumentsCache } from '../../languageservice/parser/yaml-documents.js';
+import { matchOffsetToDocument } from '../../languageservice/utils/arrUtils.js';
+import type { Position, TextDocument } from './languageModes.js';
 
 export interface YamlEmbeddedNode {
   languageId: string | undefined;
@@ -14,11 +13,7 @@ export interface YamlEmbeddedDocument {
   getLanguageAtPosition(position: Position): string | undefined;
 }
 
-export function getYamlEmbeddedDocument(
-  document: TextDocument,
-  workspace: Workspace,
-  telemetry: Telemetry
-): YamlEmbeddedDocument {
+export function getYamlEmbeddedDocument(document: TextDocument): YamlEmbeddedDocument {
   return {
     getLanguageAtPosition: (position: Position) => getLanguageAtPosition(document, position),
   };

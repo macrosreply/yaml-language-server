@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/no-namespace */
 import { NotificationType, RequestType } from 'vscode-languageserver';
-import { SchemaAdditions, SchemaDeletions } from './languageservice/services/yamlSchemaService';
-import { SchemaConfiguration } from './languageservice/yamlLanguageService';
-import { SchemaVersions } from './languageservice/yamlTypes';
+import type { SchemaAdditions, SchemaDeletions } from './languageservice/services/yamlSchemaService.js';
+import type { SchemaConfiguration } from './languageservice/yamlLanguageService.js';
+import type { SchemaVersions } from './languageservice/yamlTypes.js';
 
 export type ISchemaAssociations = Record<string, string[]>;
 
@@ -19,6 +19,7 @@ export interface JSONSchemaDescription {
    * Schema description, from schema store
    */
   description?: string;
+  versions?: SchemaVersions;
 }
 
 export interface JSONSchemaDescriptionExt extends JSONSchemaDescription {
@@ -30,8 +31,6 @@ export interface JSONSchemaDescriptionExt extends JSONSchemaDescription {
    * Is schema from schema store
    */
   fromStore: boolean;
-
-  versions?: SchemaVersions;
 }
 
 export namespace SchemaAssociationNotification {

@@ -2,20 +2,21 @@
  *  Copyright (c) Red Hat. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { ServiceSetup } from './utils/serviceSetup';
-import {
-  caretPosition,
-  SCHEMA_ID,
-  setupLanguageService,
-  setupSchemaIDTextDocument,
-  TestCustomSchemaProvider,
-} from './utils/testHelper';
-import * as assert from 'assert';
-import { Hover, MarkupContent, Position } from 'vscode-languageserver-types';
-import { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
+
+import { describe, it, before, afterEach } from 'node:test';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import type { TestCustomSchemaProvider } from './utils/testHelper.js';
+import { caretPosition, SCHEMA_ID, setupLanguageService, setupSchemaIDTextDocument } from './utils/testHelper.js';
+import assert from 'assert';
+import type { Hover } from 'vscode-languageserver-types';
+import { MarkupContent, Position } from 'vscode-languageserver-types';
+import type { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers.js';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
 import { expect } from 'chai';
-import { TestTelemetry } from './utils/testsTypes';
+import type { TestTelemetry } from './utils/testsTypes.js';
+import { YAMLHover } from '../src/languageservice/services/yamlHover.js';
+import { YAMLSchemaService } from '../src/languageservice/services/yamlSchemaService.js';
 
 describe('Hover Tests', () => {
   let languageSettingsSetup: ServiceSetup;
@@ -200,7 +201,7 @@ describe('Hover Tests', () => {
       );
     });
 
-    it('Hover does not show results when there isnt description field', async () => {
+    it('Hover does not show results when there is no description field', async () => {
       schemaProvider.addSchema(SCHEMA_ID, {
         type: 'object',
         properties: {
@@ -513,6 +514,60 @@ users:
         (result.contents as MarkupContent).value,
         `should return this description\n\nSource: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
       );
+    });
+
+    it('Hover handles inline pattern modifiers', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          description: {
+            type: 'string',
+            description: 'Field with dotall pattern.',
+            pattern: '(?s).*',
+          },
+          multilineAndDotall: {
+            type: 'string',
+            description: 'Field with multiline and dotall pattern.',
+            pattern: '(?ms)^start.*end$',
+          },
+        },
+      });
+
+      let result = await parseSetup('description: a|n|y text');
+      assert.strictEqual(MarkupContent.is(result.contents), true);
+      assert.strictEqual(
+        (result.contents as MarkupContent).value,
+        `Field with dotall pattern.\n\nSource: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
+      );
+
+      result = await parseSetup('multilineAndDotall: start middle c|o|ntent end');
+      assert.strictEqual(MarkupContent.is(result.contents), true);
+      assert.strictEqual(
+        (result.contents as MarkupContent).value,
+        `Field with multiline and dotall pattern.\n\nSource: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
+      );
+      expect(telemetry.messages).to.be.empty;
+    });
+
+    it('Hover handles unsupported pattern', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          unsupportedPattern: {
+            type: 'string',
+            description: 'Field with unsupported pattern.',
+            pattern: '(?x)text .*',
+          },
+        },
+      });
+
+      const result = await parseSetup('unsupportedPattern: text c|o|ntent');
+      assert.strictEqual(MarkupContent.is(result.contents), true);
+      assert.strictEqual(
+        (result.contents as MarkupContent).value,
+        `Field with unsupported pattern.\n\nSource: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
+      );
+      expect(telemetry.messages).to.be.empty;
     });
 
     it('hover on value and its description has multiline, indentation and special string', async () => {
@@ -849,6 +904,23 @@ Source: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
       );
     });
 
+    it('returns null when hovering content with the unavailable IBM schema', async () => {
+      const schemaUri = 'https://ibm.com/schemas/zosconfig/v0/meta/zos_meta.schema.json';
+      const requests: string[] = [];
+      const service = new YAMLSchemaService(async (uri) => {
+        requests.push(uri);
+        throw '<!DOCTYPE html><html>404 Not Found<script>JSON.parse(data)</script></html>';
+      });
+      const hover = new YAMLHover(service);
+      hover.configure({ hover: true });
+      const document = setupSchemaIDTextDocument(`# yaml-language-server: $schema=${schemaUri}\nroot:\n  content: words`);
+
+      const result = await hover.doHover(document, Position.create(2, 4));
+
+      assert.strictEqual(result, null);
+      assert.deepStrictEqual(requests, [schemaUri]);
+    });
+
     it('should work with bad schema', async () => {
       const doc = setupSchemaIDTextDocument('foo:\n bar', 'bad-schema.yaml');
       yamlSettings.documents = new TextDocumentTestManager();
@@ -944,6 +1016,39 @@ Source: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
         (hover.contents as MarkupContent).value,
         `Yaml Language Server (https://github.com/redhat-developer/yaml-language-server)\n\nSource: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
       );
+    });
+
+    it('Hover prefers markdownDescription for $ref siblings', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        properties: {
+          foo: {
+            type: 'string',
+            title: 'foo title',
+            description: 'foo desc',
+            markdownDescription: 'foo md desc **bold** \n * line \n* another \n\n',
+          },
+          bar: {
+            $ref: '#/$defs/veggie',
+            title: 'bar title',
+            description: 'bar desc',
+            markdownDescription: 'bar md desc **bold** \n * line \n* another \n\n',
+          },
+        },
+        $defs: {
+          veggie: {
+            type: 'string',
+            enum: ['potato', 'carrot'],
+          },
+        },
+      });
+      const hover = await parseSetup('b|a|r: potato');
+      assert.strictEqual(MarkupContent.is(hover.contents), true);
+      assert.strictEqual((hover.contents as MarkupContent).kind, 'markdown');
+      assert.ok((hover.contents as MarkupContent).value.includes('bar md desc **bold**'));
+      assert.ok((hover.contents as MarkupContent).value.includes('* another'));
+      assert.ok(!(hover.contents as MarkupContent).value.includes('bar desc'));
     });
   });
 
@@ -1252,6 +1357,78 @@ Source: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
       assert.strictEqual(MarkupContent.is(result.contents), true);
       assert.notStrictEqual((result.contents as MarkupContent).value, '');
       expect((result.contents as MarkupContent).value).to.include('Disabled flag');
+    });
+  });
+
+  describe('hoverSchemaSource configuration', () => {
+    it('Hover should not show schema source when hoverSchemaSource is false', async () => {
+      const languageSettingsSetupWithoutSource = new ServiceSetup()
+        .withHover()
+        .withhoverSchemaSource(false)
+        .withSchemaFileMatch({
+          uri: SCHEMA_ID,
+          fileMatch: ['*.yaml'],
+        });
+      const {
+        languageHandler: langHandler,
+        yamlSettings: settings,
+        schemaProvider: testSchemaProvider,
+      } = setupLanguageService(languageSettingsSetupWithoutSource.languageSettings);
+
+      testSchemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          cwd: {
+            type: 'string',
+            description: 'The directory from which bower should run.',
+          },
+        },
+      });
+      const content = 'c|w|d: test';
+      const { content: parsedContent, position } = caretPosition(content);
+      const testTextDocument = setupSchemaIDTextDocument(parsedContent);
+      settings.documents = new TextDocumentTestManager();
+      (settings.documents as TextDocumentTestManager).set(testTextDocument);
+      const hover = await langHandler.hoverHandler({
+        position: testTextDocument.positionAt(position),
+        textDocument: testTextDocument,
+      });
+
+      assert.strictEqual(MarkupContent.is(hover.contents), true);
+      assert.strictEqual((hover.contents as MarkupContent).kind, 'markdown');
+      assert.strictEqual((hover.contents as MarkupContent).value, 'The directory from which bower should run.');
+      assert.strictEqual((hover.contents as MarkupContent).value.includes('Source:'), false);
+
+      testSchemaProvider.deleteSchema(SCHEMA_ID);
+    });
+
+    it('Hover should show schema source by default', async () => {
+      schemaProvider.addSchema(SCHEMA_ID, {
+        type: 'object',
+        properties: {
+          cwd: {
+            type: 'string',
+            description: 'The directory from which bower should run.',
+          },
+        },
+      });
+      const content = 'c|w|d: test';
+      const { content: parsedContent, position } = caretPosition(content);
+      const testTextDocument = setupSchemaIDTextDocument(parsedContent);
+      yamlSettings.documents = new TextDocumentTestManager();
+      (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
+      const hover = await languageHandler.hoverHandler({
+        position: testTextDocument.positionAt(position),
+        textDocument: testTextDocument,
+      });
+
+      assert.strictEqual(MarkupContent.is(hover.contents), true);
+      assert.strictEqual((hover.contents as MarkupContent).kind, 'markdown');
+      assert.strictEqual((hover.contents as MarkupContent).value.includes('Source:'), true);
+      assert.strictEqual(
+        (hover.contents as MarkupContent).value,
+        `The directory from which bower should run.\n\nSource: [${SCHEMA_ID}](file:///${SCHEMA_ID})`
+      );
     });
   });
 });

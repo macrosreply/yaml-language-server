@@ -3,19 +3,20 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { TextDocument } from 'vscode-languageserver-textdocument';
-import { JSONDocument } from './jsonDocument';
-import { Document, isNode, isPair, isScalar, LineCounter, Node, visit, YAMLError } from 'yaml';
-import { ASTNode, YamlNode } from '../jsonASTTypes';
-import { defaultOptions, parse as parseYAML, ParserOptions } from './yamlParser07';
-import { ErrorCode } from 'vscode-json-languageservice';
-import { convertAST } from './ast-converter';
-import { YAMLDocDiagnostic } from '../utils/parseUtils';
-import { isArrayEqual } from '../utils/arrUtils';
-import { getParent } from '../utils/yamlAstUtils';
-import { TextBuffer } from '../utils/textBuffer';
-import { getIndentation } from '../utils/strings';
-import { Token } from 'yaml/dist/parse/cst';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
+import { JSONDocument } from './jsonDocument.js';
+import type { CST, Document, LineCounter, Node, YAMLError } from 'yaml';
+import { isNode, isPair, isScalar, visit } from 'yaml';
+import type { ASTNode, YamlNode } from '../jsonLanguageTypes.js';
+import type { ParserOptions } from './yamlParser07.js';
+import { defaultOptions, parse as parseYAML } from './yamlParser07.js';
+import { ErrorCode } from '../jsonLanguageTypes.js';
+import { convertAST } from './ast-converter.js';
+import type { YAMLDocDiagnostic } from '../utils/parseUtils.js';
+import { isArrayEqual } from '../utils/arrUtils.js';
+import { getParent } from '../utils/yamlAstUtils.js';
+import type { TextBuffer } from '../utils/textBuffer.js';
+import { getIndentation } from '../utils/strings.js';
 
 /**
  * These documents are collected into a final YAMLDocument
@@ -27,6 +28,7 @@ export class SingleYAMLDocument extends JSONDocument {
   public root: ASTNode;
   public currentDocIndex: number;
   private _lineComments: string[];
+  private _documentHeaderComments: string[] = [];
 
   constructor(lineCounter?: LineCounter) {
     super(null, []);
@@ -43,6 +45,7 @@ export class SingleYAMLDocument extends JSONDocument {
     copy.uri = this.uri;
     copy.currentDocIndex = this.currentDocIndex;
     copy._lineComments = this.lineComments.slice();
+    copy._documentHeaderComments = this.documentHeaderComments.slice();
     // this will re-create root node
     copy.internalDocument = this._internalDocument.clone();
     return copy;
@@ -97,6 +100,12 @@ export class SingleYAMLDocument extends JSONDocument {
   }
   set lineComments(val: string[]) {
     this._lineComments = val;
+  }
+  get documentHeaderComments(): string[] {
+    return this._documentHeaderComments;
+  }
+  set documentHeaderComments(val: string[]) {
+    this._documentHeaderComments = val;
   }
   get errors(): YAMLDocDiagnostic[] {
     return this.internalDocument.errors.map(YAMLErrorToYamlDocDiagnostics);
@@ -241,12 +250,12 @@ export class SingleYAMLDocument extends JSONDocument {
  */
 export class YAMLDocument {
   documents: SingleYAMLDocument[];
-  tokens: Token[];
+  tokens: CST.Token[];
 
   private errors: YAMLDocDiagnostic[];
   private warnings: YAMLDocDiagnostic[];
 
-  constructor(documents: SingleYAMLDocument[], tokens: Token[]) {
+  constructor(documents: SingleYAMLDocument[], tokens: CST.Token[]) {
     this.documents = documents;
     this.tokens = tokens;
     this.errors = [];
@@ -262,6 +271,8 @@ interface YamlCachedDocument {
 export class YamlDocuments {
   // a mapping of URIs to cached documents
   private cache = new Map<string, YamlCachedDocument>();
+
+  constructor(private readonly parse: typeof parseYAML = parseYAML) {}
 
   /**
    * Get cached YAMLDocument
@@ -297,7 +308,7 @@ export class YamlDocuments {
       if (addRootObject && !/\S/.test(text)) {
         text = `{${text}}`;
       }
-      const doc = parseYAML(text, parserOptions, document);
+      const doc = this.parse(text, parserOptions, document);
       cacheEntry.document = doc;
       cacheEntry.version = document.version;
       cacheEntry.parserOptions = parserOptions;

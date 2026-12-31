@@ -1,3 +1,114 @@
+### 2.0.0
+
+- Breaking: Replace the separate CommonJS, UMD, and ESM builds with one ESM build, including TypeScript declarations, under `out/src`. Consumers referencing `out/server/src`, `lib/esm`, or `lib/umd` must update their paths and ensure their configuration supports ESM.
+- Breaking: Move the browser server entry point to `yaml-language-server/out/src/webworker/yamlServerMain.js`.
+- Chore: Replace Mocha with Node’s built-in `node:test` runner and compile tests with `tsc` instead of running them through `ts-node`.
+- Chore: Replace `nyc` with `c8` to collect coverage from native ESM execution and generate LCOV reports.
+- Chore: Replace Sinon, sinon-chai, and their typings with Node’s built-in mocks.
+- Chore: Upgrade `vscode-languageserver` to 10.1.2 and `vscode-languageserver-types` to 3.18.4, and adapt code to the updated APIs.
+
+See [#1363](https://github.com/redhat-developer/yaml-language-server/pull/1363) for details.
+
+### 1.25.0
+
+- Feat: Add support for negated schema file-match patterns in `yaml.schemas`. See [#1345](https://github.com/redhat-developer/yaml-language-server/pull/1345).
+- Feat: Show a separate schema CodeLens for each YAML document, with resource-specific titles for Kubernetes schemas. See [#1309](https://github.com/redhat-developer/yaml-language-server/pull/1309).
+- Fix: Schema fileMatch regression in 1.24.0 where single `*` in glob patterns matches across path separators. See [#1295](https://github.com/redhat-developer/yaml-language-server/issues/1295).
+- Fix: Preserve Kubernetes schema priority after resource-specific schema detection, preventing SchemaStore associations from overriding the configured Kubernetes schema. See [#1298](https://github.com/redhat-developer/yaml-language-server/issues/1298).
+- Fix: Do not depend on specific working directory within container image. See [#1301](https://github.com/redhat-developer/yaml-language-server/pull/1301).
+- Fix: Recognize Kubernetes CRD schema as built-in resources. See [#1310](https://github.com/redhat-developer/yaml-language-server/issues/1310).
+- Fix: Schema priority lookup for normalized file URIs. See [#1312](https://github.com/redhat-developer/yaml-language-server/pull/1312).
+- Fix: Resolve percent-encoded schema paths in modelines without encoding them a second time. See [#1316](https://github.com/redhat-developer/yaml-language-server/pull/1316).
+- Fix: Type diagnostic reports schema filenames instead of `"object"` when multiple schemas match. See [#1317](https://github.com/redhat-developer/yaml-language-server/issues/1317).
+- Fix: `enum` and `const` validation for nested boolean values. See [#1323](https://github.com/redhat-developer/yaml-language-server/pull/1323).
+- Fix: Resolve schema references through non-standard containers such as `#/components/schemas`, including nested references to the same local file or a sibling file. See [#1322](https://github.com/redhat-developer/yaml-language-server/issues/1322).
+- Fix: Keep constraints on cyclic cross-file `$refs` in unindexed resources. See [#1326](https://github.com/redhat-developer/yaml-language-server/pull/1326).
+- Fix: Report the underlying reason when a schema fails to load instead of always reporting `No content`. See [#1337](https://github.com/redhat-developer/yaml-language-server/issues/1337) and [vscode-yaml#1282](https://github.com/redhat-developer/vscode-yaml/pull/1282).
+- Fix: Retry remote schema requests after transient HTTP or connection failures. See [#1341](https://github.com/redhat-developer/yaml-language-server/issues/1341) and [vscode-yaml#1284](https://github.com/redhat-developer/vscode-yaml/issues/1284).
+- Fix: Resolve nested schema paths prefixed with a workspace folder name and match a workspace folder name only as a whole path segment in multi-root workspaces. See [#1348](https://github.com/redhat-developer/yaml-language-server/pull/1348) and [#1349](https://github.com/redhat-developer/yaml-language-server/pull/1349).
+- Fix: Improve handling of schemas written using YAML when the first key is quoted, and avoid requesting the same schema content twice. See [vscode-yaml#1275](https://github.com/redhat-developer/vscode-yaml/issues/1275).
+- Fix: Detect SchemaStore schemas for nonstandard and extensionless YAML filenames such as `.clang-format`. See [vscode-yaml#1124](https://github.com/redhat-developer/vscode-yaml/issues/1124).
+- Fix: Make formatter settings resource scoped. See [vscode-yaml#1240](https://github.com/redhat-developer/vscode-yaml/issues/1240).
+- Fix: Keep automatic schema detection for more specific extensions out of user settings. See [vscode-yaml#1271](https://github.com/redhat-developer/vscode-yaml/issues/1271).
+- Fix: Restore auto indentation after a key with an anchor when `editor.autoIndent` is set to `full`. See [vscode-yaml#1289](https://github.com/redhat-developer/vscode-yaml/pull/1289).
+- Fix: Exclude YAML delimiters from word selection. See [vscode-yaml#940](https://github.com/redhat-developer/vscode-yaml/issues/940).
+- Chore: Remove the unmaintained `setup-xvfb` CI action to eliminate Node 20 deprecation warnings. See [#1343](https://github.com/redhat-developer/yaml-language-server/issues/1343).
+- Chore: Remove the unused `mocha-lcov-reporter` dependency. See [#1351](https://github.com/redhat-developer/yaml-language-server/pull/1351).
+- Chore: Remove the redundant direct dependency on `@typescript-eslint/parser`. See [#1357](https://github.com/redhat-developer/yaml-language-server/pull/1357).
+- Chore: Replace legacy URL resolution to address `DEP0169`. See [#1359](https://github.com/redhat-developer/yaml-language-server/pull/1359).
+- Chore: Upgrade `rimraf` to v6. See [#1360](https://github.com/redhat-developer/yaml-language-server/pull/1360).
+
+Thanks to [Alexandre Kohler](https://github.com/kwy404), [Andreas Reichel](https://github.com/AndreasReichel), [Noritaka Kobayashi](https://github.com/noritaka1166), [Simon Heather](https://github.com/X-Guardian), [Yusuke Hayashi](https://github.com/yhay81), [ProbstDJakob](https://github.com/ProbstDJakob), [youdie006](https://github.com/youdie006), [hassan](https://github.com/h55n), [sama Pyb](https://github.com/Pybsama)for your contributions.
+
+### 1.24.0
+- Feat: Add support for declaring a schema using an inline `$schema` property. See [#964](https://github.com/redhat-developer/yaml-language-server/issues/964).
+- Feat: Add support for the `yaml.disableSchemaDetection` setting to disable automatic schema association for matching files. See [#1140](https://github.com/redhat-developer/yaml-language-server/issues/1140) and [vscode-yaml#245](https://github.com/redhat-developer/vscode-yaml/issues/245).
+- Feat: Add support for disabling schema validation via modeline. See [#446](https://github.com/redhat-developer/yaml-language-server/issues/446).
+- Feat: Automatically disable schema detection for dbt, Docker Compose, GitHub Actions, and Azure Pipelines files when the corresponding extension is installed. See [vscode-yaml#1251](https://github.com/redhat-developer/vscode-yaml/issues/1251) and [vscode-yaml#1261](https://github.com/redhat-developer/vscode-yaml/pull/1261).
+- Feat: Add a selectable "No JSON Schema" option to the schema picker. See [vscode-yaml#991](https://github.com/redhat-developer/vscode-yaml/issues/991).
+- Feat: Support selecting multiple schemas in the schema picker. See [vscode-yaml#983](https://github.com/redhat-developer/vscode-yaml/issues/983).
+- Feat: Support return types for `yaml.customTags`. See [vscode-yaml#867](https://github.com/redhat-developer/vscode-yaml/issues/867).
+- Feat: Add the `yaml.kubernetesVersion` setting. See [#211](https://github.com/redhat-developer/yaml-language-server/issues/211).
+- Fix: False "Matches multiple schemas when only one must validate" error when using direct Kubernetes `standalone-strict/all.json` schema URLs. See [vscode-yaml#1180](https://github.com/redhat-developer/vscode-yaml/issues/1180).
+- Fix: Stack overflow in YAML Language Server when trying to open the schema picker for a file with multiple schemas. See [vscode-yaml#1249](https://github.com/redhat-developer/vscode-yaml/issues/1249).
+- Fix: Ignore schema modeline comments after YAML content, allowing `$schema` properties to be commented out normally. See [vscode-yaml#1260](https://github.com/redhat-developer/vscode-yaml/issues/1260).
+- Fix: Missing schemas from SchemaStore. See [vscode-yaml#1130](https://github.com/redhat-developer/vscode-yaml/issues/1130).
+- Fix: Arrays with default and required values are not rendered correctly. See [vscode-yaml#1187](https://github.com/redhat-developer/vscode-yaml/issues/1187).
+- Fix: Autocomplete suggestions from conditional `if` schema branches. See [#1266](https://github.com/redhat-developer/yaml-language-server/issues/1266).
+- Fix: Broken indentation after pressing Enter in nested mappings. See [vscode-yaml#1226](https://github.com/redhat-developer/vscode-yaml/issues/1226) and [#1258](https://github.com/redhat-developer/yaml-language-server/issues/1258).
+- Fix: Allow schema to still validate even if Ajv fails. See [#1269](https://github.com/redhat-developer/yaml-language-server/pull/1269).
+- Fix: `textDocument/codeLens` request hangs on the first file opened. See [#501](https://github.com/redhat-developer/yaml-language-server/issues/501).
+- Fix: Prepare for the transition to ES modules by removing the `vscode-json-languageservice` dependency. See [#1069](https://github.com/redhat-developer/yaml-language-server/issues/1069) and [#1014](https://github.com/redhat-developer/yaml-language-server/issues/1014).
+- Fix: GitHub issue forms schema not detected despite correct directory and naming. See [vscode-yaml#1258](https://github.com/redhat-developer/vscode-yaml/issues/1258).
+- Fix: Correct the default values of `yaml.extension.recommendations` and `yaml.hoverSchemaSource`. See [vscode-yaml#1247](https://github.com/redhat-developer/vscode-yaml/pull/1247).
+- Fix: Cannot Load content for: schema.json Unknown schema: file. See [#948](https://github.com/redhat-developer/yaml-language-server/issues/948).
+- Fix: Imported `jsonc-parser` isn't listed as dependencies. See [#1264](https://github.com/redhat-developer/yaml-language-server/issues/1264).
+- Fix: Correct the `vscode-languageserver-types` version to prevent incompatible TypeScript types. See [#1270](https://github.com/redhat-developer/yaml-language-server/issues/1270).
+- Fix: `yaml/get/all/jsonSchemas` returns schema association declared with inline `$schema`. See [#1290](https://github.com/redhat-developer/yaml-language-server/pull/1290).
+- Fix: Status bar updates when editing inline `$schema` in YAML files. See [vscode-yaml#1263](https://github.com/redhat-developer/vscode-yaml/pull/1263).
+- Chore: Upgrade to ESLint 10 and enforce consistent type imports. See [#1281](https://github.com/redhat-developer/yaml-language-server/pull/1281) and [#1282](https://github.com/redhat-developer/yaml-language-server/pull/1282).
+- Chore: Upgrade to TypeScript 6. See [#1275](https://github.com/redhat-developer/yaml-language-server/pull/1275).
+
+Thanks to [Nicholas Bollweg](https://github.com/bollwyvl), [Heather Lapointe](https://github.com/Alphadelta14), [Remco Haszing](https://github.com/remcohaszing), [Aidan Feldman](https://github.com/afeld), and [Rafał Chłodnicki](https://github.com/rchl) for your contributions.
+
+### 1.23.0
+- Feat: Disable "Source" URI in hovers. See [#1120](https://github.com/redhat-developer/yaml-language-server/issues/1120), [vscode-yaml#1238](https://github.com/redhat-developer/vscode-yaml/pull/1238).
+- Fix: Add support for ajv-i18n to localize validation messages for errors in referenced JSON schemas [#1131](https://github.com/redhat-developer/yaml-language-server/issues/1131).
+- Fix: Revert formatter changes, resolving several regressions. See [#1245](https://github.com/redhat-developer/yaml-language-server/issues/1245), [vscode-yaml#1241](https://github.com/redhat-developer/vscode-yaml/issues/1241), [vscode-yaml#1233](https://github.com/redhat-developer/vscode-yaml/issues/1233), [vscode-yaml#1242](https://github.com/redhat-developer/vscode-yaml/issues/1242)
+- Fix: Bundled schema resolution fails for schemas with `$id` matching a file name. See [#1236](https://github.com/redhat-developer/yaml-language-server/issues/1236).
+- Fix: Skip local sibling probe for non-`file://` schemas. See [#1235](https://github.com/redhat-developer/yaml-language-server/pull/1235).
+- Fix: Set `User-Agent` header when requesting schema over HTTP(S). See [#1226](https://github.com/redhat-developer/yaml-language-server/pull/1226), [vscode-yaml#1236](https://github.com/redhat-developer/vscode-yaml/pull/1236).
+- Fix: Request `textDocument/hover` failed with message: Invalid regular expression: /(?s).*/: Invalid group. See [#874](https://github.com/redhat-developer/yaml-language-server/issues/874).
+
+Thanks to [Steffen Videbæk Fredsgaard](https://github.com/svifred) and [Kosta](https://github.com/Kosta-Github) for your contributions.
+
+### 1.22.0
+- Feat: Use `yaml` package (instead of `prettier`) for formatting. See [#933](https://github.com/redhat-developer/yaml-language-server/issues/933), [#1222](https://github.com/redhat-developer/yaml-language-server/pull/1222).
+- Feat: Allow `# $schema: <url>` in addition to the existing `# yaml-language-server: $schema=<url>` to specify JSON Schema. See [#950](https://github.com/redhat-developer/yaml-language-server/issues/950).
+- Feat: Formatting support on web. See [vscode-yaml#1228](https://github.com/redhat-developer/vscode-yaml/pull/1228).
+- Fix: Issue with local refs in local schema when ID does not end with file name. See [#1228](https://github.com/redhat-developer/yaml-language-server/issues/1228).
+- Fix: `textDocument/hover` crashes with "url argument must be of type string" for schemas without `$id`. See [#1227](https://github.com/redhat-developer/yaml-language-server/issues/1227).
+- Fix: Pick which Kubernetes schema to use based on GroupVersionKind (GVK) instead of heuristics. See [#1213](https://github.com/redhat-developer/yaml-language-server/issues/1213).
+- Fix: Remove annoying log output related to modelines. See [#1211](https://github.com/redhat-developer/yaml-language-server/issues/1211).
+- Fix: Fix Kubernetes validation for RBAC resources. See [#1204](https://github.com/redhat-developer/yaml-language-server/issues/1204).
+- Fix: Emacs eglot (and a few other language clients) gets `Internal error` when processing `workspace/configuration` server request. See [#1201](https://github.com/redhat-developer/yaml-language-server/issues/1201), [#1202](https://github.com/redhat-developer/yaml-language-server/issues/1202).
+- Fix: Preserve `markdownDescription` on $ref siblings
+- Fix: "Open Schema" CodeLens stopped working for contributed schemas. See [vscode-yaml#1220](https://github.com/redhat-developer/vscode-yaml/issues/1220).
+- Fix: Markdown description will not be rendered when the property has any reference. See [vscode-yaml#1223](https://github.com/redhat-developer/vscode-yaml/issues/1223).
+- Fix: The color of the digits after the decimal point is incorrect. See [vscode-yaml#1225](https://github.com/redhat-developer/vscode-yaml/issues/1225).
+- Fix: Integers with leading zeros displaying as strings. See [vscode-yaml#1190](https://github.com/redhat-developer/vscode-yaml/issues/1190).
+- Fix: Fix filesystem watcher glob. See [vscode-yaml#1221](https://github.com/redhat-developer/vscode-yaml/pull/1221)
+- Fix: Remove http-proxy-agent and https-proxy-agent. See [#1208](https://github.com/redhat-developer/yaml-language-server/pull/1208).
+- Bump: lodash from 4.17.23 to 4.18.1. See [#1225](https://github.com/redhat-developer/yaml-language-server/pull/1225).
+- Bump: yaml from 2.7.1 to 2.8.3. See [#1220](https://github.com/redhat-developer/yaml-language-server/pull/1220).
+- Bump: picomatch from 2.3.1 to 2.3.2. See [#1219](https://github.com/redhat-developer/yaml-language-server/pull/1219).
+- Bump: flatted from 3.3.3 to 3.4.2. See [#1218](https://github.com/redhat-developer/yaml-language-server/pull/1218).
+- Bump: minimatch. See [#1200](https://github.com/redhat-developer/yaml-language-server/pull/1200).
+- Docs: Add yaml-schema-lint CLI to the Clients list. See [#1215](https://github.com/redhat-developer/yaml-language-server/pull/1215).
+- Docs: Fix links to schemas in `README.md`. See [vscode-yaml#1177](https://github.com/redhat-developer/vscode-yaml/pull/1177).
+
+Thanks to [Remco Haszing](https://github.com/remcohaszing), [Nicolas K.](https://github.com/nikaro), and [Josef Šimánek](https://github.com/simi) for your contributions.
+
 ### 1.21.0
 - Feat: Enable suppressing diagnostics per-line by adding a `# yaml-language-server-disable` comment [vscode-yaml#666](https://github.com/redhat-developer/vscode-yaml/issues/666)
 - Feat: Allow `yaml.validate` and `yaml.format.enable` to be overriden in language-specific settings [#1188](https://github.com/redhat-developer/yaml-language-server/pull/1188)

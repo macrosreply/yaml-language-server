@@ -2,29 +2,38 @@
  *  Copyright (c) Red Hat. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import * as assert from 'assert';
-import * as sinon from 'sinon';
-import { TextEdit } from 'vscode-languageserver-types';
-import { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers';
-import { SettingsState, TextDocumentTestManager } from '../src/yamlSettings';
-import { ServiceSetup } from './utils/serviceSetup';
-import { setupLanguageService, setupTextDocument } from './utils/testHelper';
+
+import { describe, it, before, after, afterEach, mock } from 'node:test';
+import assert from 'assert';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { URI } from 'vscode-uri';
+import type { FormattingOptions, TextEdit } from 'vscode-languageserver-types';
+import type { CustomFormatterOptions } from '../src/index.js';
+import type { LanguageHandlers } from '../src/languageserver/handlers/languageHandlers.js';
+import type { SettingsState } from '../src/yamlSettings.js';
+import { TextDocumentTestManager } from '../src/yamlSettings.js';
+import { ServiceSetup } from './utils/serviceSetup.js';
+import { setupLanguageService, setupTextDocument } from './utils/testHelper.js';
 
 type LanguageHandlerWithConnection = {
   connection: {
     workspace: {
-      getConfiguration: (item?: { section?: string }) => Promise<unknown>;
+      getConfiguration: (
+        item?: { section?: string; scopeUri?: string } | Array<{ section?: string; scopeUri?: string }>
+      ) => Promise<unknown>;
     };
   };
 };
 
 describe('Formatter Tests', () => {
-  const sandbox = sinon.createSandbox();
   let languageHandler: LanguageHandlers;
   let yamlSettings: SettingsState;
 
   afterEach(() => {
-    sandbox.restore();
+    mock.reset();
   });
 
   before(() => {
@@ -37,16 +46,34 @@ describe('Formatter Tests', () => {
   // Tests for formatter
   describe('Formatter', function () {
     describe('Test that formatter works with custom tags', function () {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      function parseSetup(content: string, options: any = {}): Promise<TextEdit[]> {
-        const testTextDocument = setupTextDocument(content);
+      let prettierConfigDir: string;
+
+      before(() => {
+        prettierConfigDir = mkdtempSync(path.join(tmpdir(), 'yaml-formatter-'));
+        writeFileSync(path.join(prettierConfigDir, '.prettierrc.json'), JSON.stringify({ printWidth: 130 }));
+      });
+
+      after(() => {
+        rmSync(prettierConfigDir, { recursive: true, force: true });
+      });
+
+      function parseSetup(
+        content: string,
+        options: Partial<FormattingOptions | CustomFormatterOptions> = {},
+        uri?: string
+      ): Promise<TextEdit[]> {
+        const testTextDocument = setupTextDocument(content, uri);
         yamlSettings.documents = new TextDocumentTestManager();
         (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
-        yamlSettings.yamlFormatterSettings = options;
+        yamlSettings.yamlFormatterSettings = options as CustomFormatterOptions;
         return languageHandler.formatterHandler({
-          options,
+          options: options as FormattingOptions,
           textDocument: testTextDocument,
         });
+      }
+
+      function applyEdits(content: string, edits: TextEdit[]): string {
+        return TextDocument.applyEdits(setupTextDocument(content), edits);
       }
 
       it('Formatting works without custom tags', async () => {
@@ -63,13 +90,46 @@ describe('Formatter Tests', () => {
         yamlSettings.documents = new TextDocumentTestManager();
         (yamlSettings.documents as TextDocumentTestManager).set(testTextDocument);
         const connection = (languageHandler as unknown as LanguageHandlerWithConnection).connection;
-        sandbox.stub(connection.workspace, 'getConfiguration').resolves({ 'yaml.format.enable': false });
+        mock.method(connection.workspace, 'getConfiguration', () => Promise.resolve([{}, { 'yaml.format.enable': false }]));
         yamlSettings.hasConfigurationCapability = true;
         const edits = await languageHandler.formatterHandler({
           options: { tabSize: 2, insertSpaces: true },
           textDocument: testTextDocument,
         });
         assert.equal(edits.length, 0);
+      });
+
+      it('Formatting uses resource-scoped settings for each document', async () => {
+        const content = 'root:\n  - child: "text"\n';
+        const singleQuoteDocument = TextDocument.create('file:///workspace/single/test.yaml', 'yaml', 0, content);
+        const doubleQuoteDocument = TextDocument.create('file:///workspace/double/test.yaml', 'yaml', 0, content);
+        yamlSettings.documents = new TextDocumentTestManager();
+        (yamlSettings.documents as TextDocumentTestManager).set(singleQuoteDocument);
+        (yamlSettings.documents as TextDocumentTestManager).set(doubleQuoteDocument);
+        yamlSettings.yamlFormatterSettings = { singleQuote: false, enable: true };
+        yamlSettings.hasConfigurationCapability = true;
+
+        const connection = (languageHandler as unknown as LanguageHandlerWithConnection).connection;
+        const getConfiguration = mock.method(connection.workspace, 'getConfiguration', async (items) => {
+          assert.ok(Array.isArray(items));
+          assert.equal(items[0].section, 'yaml.format');
+          assert.equal(items[1].section, '[yaml]');
+          assert.equal(items[0].scopeUri, items[1].scopeUri);
+          return [{ singleQuote: items[0].scopeUri?.includes('/single/') }, {}];
+        });
+
+        const singleQuoteEdits = await languageHandler.formatterHandler({
+          options: { tabSize: 2, insertSpaces: true },
+          textDocument: singleQuoteDocument,
+        });
+        const doubleQuoteEdits = await languageHandler.formatterHandler({
+          options: { tabSize: 2, insertSpaces: true },
+          textDocument: doubleQuoteDocument,
+        });
+
+        assert.equal(singleQuoteEdits[0].newText, "root:\n  - child: 'text'\n");
+        assert.equal(doubleQuoteEdits.length, 0);
+        assert.equal(getConfiguration.mock.callCount(), 2);
       });
 
       it('Formatting works with custom tags', async () => {
@@ -97,8 +157,8 @@ describe('Formatter Tests', () => {
   lightened_bulb: 'illuminating',
 }
 `;
-        const edits = await parseSetup(content, { singleQuote: true, printWidth: 20 });
-        assert.equal(edits[0].newText, content);
+        const edits = await parseSetup(content, { singleQuote: true });
+        assert.equal(edits.length, 0);
       });
 
       it('Formatting handles trailing commas (disabled)', async () => {
@@ -281,7 +341,7 @@ list:
   }}
 `;
 
-        assert.equal(edits[0].newText, expected);
+        assert.equal(applyEdits(content, edits), expected);
       });
 
       it('Formatting does not add defensive leading semicolon for embedded template literal', async () => {
@@ -303,7 +363,7 @@ list:
       path: \${{ \`/search/\${EB.utils.uuid()}\` }}
 `;
 
-        assert.equal(edits[0].newText, expected);
+        assert.equal(applyEdits(content, edits), expected);
       });
 
       it('Formatting does not add defensive leading semicolon for embedded regex literal', async () => {
@@ -325,7 +385,7 @@ list:
   - pattern: \${{ /^[a-zA-Z0-9_]+$/ }}
 `;
 
-        assert.equal(edits[0].newText, expected);
+        assert.equal(applyEdits(content, edits), expected);
       });
 
       it('Formatting does not add defensive leading semicolon for embedded unary operator', async () => {
@@ -341,7 +401,7 @@ list:
         const expected = `initialState:
   businessNrTypeIdx: \${{ +$route.params.businessNrTypeIdx ?? null }}\n`;
 
-        assert.equal(edits[0].newText, expected);
+        assert.equal(applyEdits(content, edits), expected);
       });
 
       it('Formatting removes all semicolons from multi-line embedded statements', async () => {
@@ -397,11 +457,15 @@ list:
         }}
 `;
 
-        const edits = await parseSetup(content, {
-          tabSize: 2,
-          singleQuote: true,
-          trailingComma: false,
-        });
+        const edits = await parseSetup(
+          content,
+          {
+            tabSize: 2,
+            singleQuote: true,
+            trailingComma: false,
+          },
+          URI.file(path.join(prettierConfigDir, 'test.yaml')).toString()
+        );
 
         const expected = `on:
   emit:
@@ -468,11 +532,15 @@ list:
         }}
 `;
 
-        const edits = await parseSetup(content, {
-          tabSize: 2,
-          singleQuote: true,
-          trailingComma: false,
-        });
+        const edits = await parseSetup(
+          content,
+          {
+            tabSize: 2,
+            singleQuote: true,
+            trailingComma: false,
+          },
+          URI.file(path.join(prettierConfigDir, 'test.yaml')).toString()
+        );
 
         const expected = `on:
   emit:
@@ -605,7 +673,7 @@ props:
           trailingComma: false,
         });
 
-        const output = edits[0].newText;
+        const output = applyEdits(content, edits);
 
         // Verify no extra spaces were added around function arguments
         assert.ok(!output.includes('includes( '), 'Should not add space after opening paren');
@@ -636,7 +704,7 @@ props:
           textDocument: testTextDocument,
         });
 
-        const output = edits[0].newText;
+        const output = applyEdits(content, edits);
         assert.ok(output.includes(" ? 'eb-text' : 'eb-hidden'"), 'Should preserve spaces around ternary operators');
       });
 
@@ -655,7 +723,7 @@ props:
           textDocument: testTextDocument,
         });
 
-        const output = edits[0].newText;
+        const output = applyEdits(content, edits);
         assert.ok(!output.includes('documents .map'), 'Should not add space before .map');
         assert.ok(!output.includes(') .join'), 'Should not add space before .join');
         assert.ok(output.includes('documents.map((doc) => doc.documentId).join'), 'Should keep chained calls compact');
@@ -752,7 +820,7 @@ jsExpression: |
   }}
 `;
 
-        assert.equal(edits[0].newText, expected);
+        assert.equal(applyEdits(content, edits), expected);
       });
 
       it('Formatting preserves ${} in template literals in SQL config files', async () => {
@@ -950,7 +1018,7 @@ value: \${{ const x = \${myVar} + 1 }}
 value: \${{ const x = \${myVar} + 1 }}
 `;
 
-        assert.equal(edits[0].newText, expected);
+        assert.equal(applyEdits(content, edits), expected);
       });
 
       it('Formatting handles ${variable} with typeof operator in SQL config files (block scalar)', async () => {
@@ -995,6 +1063,270 @@ value: \${{ const x = \${myVar} + 1 }}
 `;
 
         assert.equal(edits[0].newText, expected);
+      });
+
+      it("Formatting doesn't replace escaped newlines with real ones", async () => {
+        const content = `- name: Example task
+  set_fact:
+    my_var: "{{ content | regex_replace('\\\\\\\\n', '\\n') }}"
+`;
+
+        const edits = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+        });
+
+        assert.equal(edits.length, 0, `Edits: ${JSON.stringify(edits)}`);
+      });
+      it("Formatting doesn't strip trailing zeros of floats", async () => {
+        const content = `value: 1.0e+4
+`;
+
+        const edits = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+        });
+
+        assert.equal(edits.length, 0, `Edits: ${JSON.stringify(edits)}`);
+      });
+      it("Formatting doesn't convert long integers to floats", async () => {
+        const content = `value: 12345678901234567890
+`;
+
+        const edits = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+        });
+
+        assert.equal(edits.length, 0, `Edits: ${JSON.stringify(edits)}`);
+      });
+      it("Formatting respects 'no prose wrap' setting", async () => {
+        const content = `value: aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa
+`;
+
+        const edits = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+          proseWrap: 'never',
+        });
+
+        assert.equal(edits.length, 0, `Edits: ${JSON.stringify(edits)}`);
+
+        const edits2 = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+          proseWrap: 'preserve',
+        });
+
+        assert.equal(edits2.length, 0, `Edits: ${JSON.stringify(edits)}`);
+      });
+      it('Formatting keeps comments on the same line', async () => {
+        const content = `0002-https-from-avdpool-to-server: # Allow HTTPS access from AVD Pool 2 to Qlik server
+  name: 0002-https-from-avdpool-to-server
+  source_addresses:
+    - 1.2.3.4/32
+  protocols:
+    - TCP
+  destination_ports:
+    - "443"
+  destination_addresses:
+    - 4.5.6.7/32
+`;
+
+        const edits = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+        });
+
+        assert.equal(edits.length, 0, `Edits: ${JSON.stringify(edits)}`);
+      });
+      it('Formatting converts quotations', async () => {
+        const content = `root:
+  - it: "should include default selector"
+`;
+        const expected = `root:
+  - it: 'should include default selector'
+`;
+
+        const edits = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+          singleQuote: true,
+        });
+
+        assert.equal(edits[0].newText, expected);
+      });
+
+      it('preserves mixed quote styles and escapes in keys and values while formatting', async () => {
+        const content = String.raw`root:
+    'single key':   "say \"hi\""
+    "double key":   'don''t'
+    shared:   !tag &item 'keep' # comment
+    alias:    *item
+    flow: [ 'one', "two",plain ]
+`;
+        const expected = String.raw`root:
+  'single key': "say \"hi\""
+  "double key": 'don''t'
+  shared: !tag &item 'keep' # comment
+  alias: *item
+  flow: ['one', "two", plain]
+`;
+
+        for (const singleQuote of [false, true]) {
+          const options = { tabSize: 2, quoteStyle: 'preserve' as const, singleQuote };
+          assert.equal((await parseSetup(content, options))[0]?.newText, expected);
+          assert.deepEqual(await parseSetup(expected, options), []);
+        }
+      });
+
+      it('consistently uses the preferred quote even when the string contains quotes', async () => {
+        const content = String.raw`a: "say \"hi\""
+b: 'don''t'
+c: 'C:\path "x"'
+d: "tab\t'q'"
+e: "plain"
+`;
+        const single = String.raw`a: 'say "hi"'
+b: 'don''t'
+c: 'C:\path "x"'
+d: "tab\t'q'"
+e: 'plain'
+`;
+        const double = String.raw`a: "say \"hi\""
+b: "don't"
+c: "C:\\path \"x\""
+d: "tab\t'q'"
+e: "plain"
+`;
+
+        assert.equal((await parseSetup(content, { quoteStyle: 'consistent', singleQuote: true }))[0]?.newText, single);
+        assert.equal((await parseSetup(content, { quoteStyle: 'consistent', singleQuote: false }))[0]?.newText, double);
+      });
+
+      it('converts escaped backslashes and quotes to single quotes, keeping other escapes double-quoted', async () => {
+        const content = String.raw`path: "C:\\Path\\to\\Documents\\myFile.txt"
+mixed: "C:\\it's \"here\""
+newline: "first line\nsecond line"
+`;
+        const expected = String.raw`path: 'C:\Path\to\Documents\myFile.txt'
+mixed: 'C:\it''s "here"'
+newline: "first line\nsecond line"
+`;
+
+        const options = { quoteStyle: 'consistent' as const, singleQuote: true };
+        assert.equal((await parseSetup(content, options))[0]?.newText, expected);
+        assert.deepEqual(await parseSetup(expected, options), []);
+      });
+
+      it('avoids escapes by default, preferring the singleQuote setting otherwise', async () => {
+        const content = String.raw`a: "say \"hi\""
+b: 'don''t'
+c: "plain"
+`;
+
+        const preferDouble = String.raw`a: 'say "hi"'
+b: "don't"
+c: "plain"
+`;
+        const preferSingle = String.raw`a: 'say "hi"'
+b: "don't"
+c: 'plain'
+`;
+
+        // Prettier picks whichever quote needs fewer escapes; singleQuote only applies to the rest.
+        assert.equal((await parseSetup(content, { quoteStyle: 'avoidEscapes' }))[0]?.newText, preferDouble);
+        assert.equal((await parseSetup(content, { quoteStyle: 'avoidEscapes', singleQuote: true }))[0]?.newText, preferSingle);
+        // Unset or invalid quoteStyle behaves like avoidEscapes.
+        assert.equal((await parseSetup(content, {}))[0]?.newText, preferDouble);
+        assert.equal((await parseSetup(content, { quoteStyle: null, singleQuote: true }))[0]?.newText, preferSingle);
+      });
+
+      it('keeps line wrapping when changing the quote style of long strings', async () => {
+        const content = String.raw`single: 'don''t wrap this sentence it''s far too long for the width'
+double: "say \"hi\" to everyone in this sentence that is far too long"
+`;
+        const options = { tabSize: 2, proseWrap: 'always', printWidth: 30 };
+
+        assert.equal(
+          (await parseSetup(content, { ...options, quoteStyle: 'consistent', singleQuote: true }))[0]?.newText,
+          String.raw`single:
+  'don''t wrap this sentence
+  it''s far too long for the
+  width'
+double:
+  'say "hi" to everyone in
+  this sentence that is far
+  too long'
+`
+        );
+        assert.equal(
+          (await parseSetup(content, { ...options, quoteStyle: 'consistent' }))[0]?.newText,
+          String.raw`single:
+  "don't wrap this sentence
+  it's far too long for the
+  width"
+double:
+  "say \"hi\" to everyone in
+  this sentence that is far
+  too long"
+`
+        );
+      });
+
+      it('preserves quote styles when reflowing multiline scalars', async () => {
+        const content = String.raw`root:
+    single: 'it''s a long
+             example'
+    double: "one\
+             two"
+`;
+        const expected = String.raw`root:
+  single: 'it''s a long example'
+  double: "one\
+    two"
+`;
+
+        const edits = await parseSetup(content, { tabSize: 2, quoteStyle: 'preserve', proseWrap: 'never' });
+        assert.equal(edits[0]?.newText, expected);
+      });
+
+      it("Formatting empty doc doesn't do anything", async () => {
+        const content = `
+`;
+        const expected = ``;
+
+        const edits = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+          singleQuote: true,
+        });
+
+        assert.equal(edits[0].newText, expected);
+      });
+
+      it('Comments separated by blank lines do not inherit indentation of previous lines', async () => {
+        const content = `# Section 1
+
+variables:
+  - "C"
+  - 1
+  - false
+  # four: true
+
+# Section 2
+
+more_variables:
+  - "A"
+  - 2
+`;
+
+        const edits = await parseSetup(content, {
+          tabSize: 1,
+          tabWidth: 2,
+        });
+
+        assert.equal(edits.length, 0, `Edits: ${JSON.stringify(edits)}`);
       });
     });
   });

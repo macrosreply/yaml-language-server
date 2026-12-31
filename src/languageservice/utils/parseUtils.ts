@@ -1,5 +1,4 @@
-import { ErrorCode } from 'vscode-json-languageservice/lib/umd/jsonLanguageTypes';
-export const DUPLICATE_KEY_REASON = 'duplicate key';
+import type { ErrorCode } from '../jsonLanguageTypes.js';
 
 /**
  * An individual YAML diagnostic,

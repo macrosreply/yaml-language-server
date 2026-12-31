@@ -1,28 +1,27 @@
 import { stripIndent } from 'common-tags';
 import { existsSync, readFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
-import * as ts from 'typescript';
-import { ASTNode, PropertyASTNode } from 'vscode-json-languageservice';
-import { Position, TextDocument } from 'vscode-languageserver-textdocument';
+import ts from 'typescript';
+import type { ASTNode, PropertyASTNode } from '../../languageservice/jsonLanguageTypes.js';
+import type { Position } from 'vscode-languageserver-textdocument';
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import { URI } from 'vscode-uri';
-import { yamlDocumentsCache } from '../../languageservice/parser/yaml-documents';
-import { matchOffsetToDocument } from '../../languageservice/utils/arrUtils';
-import { loadLibrary } from './javascriptLibs';
-import {
+import { yamlDocumentsCache } from '../../languageservice/parser/yaml-documents.js';
+import { matchOffsetToDocument } from '../../languageservice/utils/arrUtils.js';
+import { loadLibrary } from './javascriptLibs.js';
+import type {
   CompletionItem,
   CompletionItemData,
-  CompletionItemKind,
   CompletionList,
   Definition,
   Hover,
   LanguageMode,
   ParameterInformation,
-  Range,
   SignatureHelp,
   SignatureInformation,
-  TextEdit,
   Workspace,
-} from './languageModes';
+} from './languageModes.js';
+import { CompletionItemKind, Range, TextEdit } from './languageModes.js';
 
 // eslint-disable-next-line no-useless-escape
 const JS_WORD_REGEX = /(-?\d*\.\d\w*)|([^\`\~\!\@\#\%\^\&\*\(\)\-\=\+\[\{\]\}\\\|\;\:\'\"\,\.\<\>\/\?\s]+)/g;
@@ -43,6 +42,7 @@ export const convertRange = (document: TextDocument, span: { start: number | und
   return Range.create(startPosition, endPosition);
 };
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const isCompletionItemData = (value: any): value is CompletionItemData => {
   return value && typeof value.languageId === 'string' && typeof value.uri === 'string' && typeof value.offset === 'number';
 };
@@ -247,8 +247,8 @@ function getLanguageServiceHost(scriptKind: ts.ScriptKind, document: TextDocumen
       };
     },
     getCurrentDirectory: () => workspace.root,
-    getDefaultLibFileName: (_options: ts.CompilerOptions) => 'esnext.full',
-    readFile: (path: string, _encoding?: string | undefined): string | undefined => {
+    getDefaultLibFileName: () => 'esnext.full',
+    readFile: (path: string): string | undefined => {
       if (path === currentTextDocument.uri) {
         return currentTextDocument.getText();
       }
@@ -259,14 +259,7 @@ function getLanguageServiceHost(scriptKind: ts.ScriptKind, document: TextDocumen
 
       return loadLibrary(path, workspace.root);
     },
-    resolveModuleNames: (
-      moduleNames: string[],
-      containingFile: string,
-      reusedNames: string[] | undefined,
-      redirectedReference,
-      options,
-      containingSourceFile
-    ) => {
+    resolveModuleNames: (moduleNames: string[], containingFile: string) => {
       return moduleNames.map((module) => {
         if (module.startsWith('./') || module.startsWith('../')) {
           const absPath = resolve(dirname(containingFile), module);

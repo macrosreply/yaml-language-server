@@ -3,21 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { promises as fs } from 'fs';
-import { TextDocument } from 'vscode-languageserver-textdocument';
-import { Connection } from 'vscode-languageserver/node';
-import { URI } from 'vscode-uri';
-import { JSONSchema } from '../../languageservice/jsonSchema';
-import { yamlDocumentsCache } from '../../languageservice/parser/yaml-documents';
-import { YAMLSchemaService } from '../../languageservice/services/yamlSchemaService';
-import { getSchemaUrls } from '../../languageservice/utils/schemaUrls';
-import { SettingsState } from '../../yamlSettings';
-import {
-  JSONSchemaDescription,
-  JSONSchemaDescriptionExt,
-  SchemaSelectionRequests,
-  VSCodeContentRequest,
-} from '../../requestTypes';
+import type { Connection } from 'vscode-languageserver/node';
+import type { JSONSchema } from '../../languageservice/jsonSchema.js';
+import { yamlDocumentsCache } from '../../languageservice/parser/yaml-documents.js';
+import type { YAMLSchemaService } from '../../languageservice/services/yamlSchemaService.js';
+import type { SettingsState } from '../../yamlSettings.js';
+import type { JSONSchemaDescription, JSONSchemaDescriptionExt } from '../../requestTypes.js';
+import { SchemaSelectionRequests } from '../../requestTypes.js';
 
 export class JSONSchemaSelection {
   constructor(
@@ -55,15 +47,14 @@ export class JSONSchemaSelection {
     const yamlDoc = yamlDocumentsCache.getYamlDocument(document);
 
     for (const currentYAMLDoc of yamlDoc.documents) {
-      const schema = await this.schemaService.getSchemaForResource(document.uri, currentYAMLDoc);
-      if (schema?.schema) {
-        const schemaUrls = getSchemaUrls(schema?.schema);
-        if (schemaUrls.size === 0) {
-          continue;
-        }
-        for (const urlToSchema of schemaUrls) {
-          schemas.set(urlToSchema[0], urlToSchema[1]);
-        }
+      const schemaDescriptions = await this.schemaService.getSchemaDescriptionsForResource(document.uri, currentYAMLDoc);
+      for (const schemaDescription of schemaDescriptions) {
+        schemas.set(schemaDescription.uri, {
+          url: schemaDescription.uri,
+          title: schemaDescription.name,
+          description: schemaDescription.description,
+          versions: schemaDescription.versions,
+        });
       }
     }
     return schemas;

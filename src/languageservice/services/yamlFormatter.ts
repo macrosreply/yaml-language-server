@@ -4,13 +4,82 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Range, Position, TextEdit, FormattingOptions } from 'vscode-languageserver-types';
-import { CustomFormatterOptions, LanguageSettings } from '../yamlLanguageService';
-import { Options, format, resolveConfig } from 'prettier';
+import type { FormattingOptions } from 'vscode-languageserver-types';
+import { Range, Position, TextEdit } from 'vscode-languageserver-types';
+import type { CustomFormatterOptions, LanguageSettings, QuoteStyle } from '../yamlLanguageService.js';
+import type { Options, Plugin } from 'prettier';
+import { format, resolveConfig } from 'prettier';
+import { utils as docUtils } from 'prettier/doc';
 import * as yamlPlugin from 'prettier/plugins/yaml';
 import * as babelPlugin from 'prettier/plugins/babel';
 import * as estreePlugin from 'prettier/plugins/estree';
-import { TextDocument } from 'vscode-languageserver-textdocument';
+import type { TextDocument } from 'vscode-languageserver-textdocument';
+import { URI } from 'vscode-uri';
+
+const quoteStyles: readonly QuoteStyle[] = ['avoidEscapes', 'consistent', 'preserve'];
+
+/**
+ * Returns the configured quote style, defaulting to `avoidEscapes` when `quoteStyle` is unset or invalid.
+ */
+function getQuoteStyle(options: CustomFormatterOptions): QuoteStyle {
+  return quoteStyles.includes(options.quoteStyle) ? options.quoteStyle : 'avoidEscapes';
+}
+
+const yamlPrinter = yamlPlugin.printers.yaml;
+
+/**
+ * Prettier picks whichever quote needs fewer escapes, ignoring `singleQuote` for strings containing quotes.
+ * This printer forces each quoted string to use its original quote (`preserve`) or the preferred one (`consistent`).
+ */
+function createQuotePlugin(preserveQuotes: boolean): Plugin {
+  return {
+    ...yamlPlugin,
+    printers: {
+      yaml: {
+        ...yamlPrinter,
+        print(path, options, print, args) {
+          const printed = yamlPrinter.print(path, options, print, args);
+          const { node } = path;
+          if ((node.type !== 'quoteSingle' && node.type !== 'quoteDouble') || !Array.isArray(printed)) {
+            return printed;
+          }
+
+          const quote = (preserveQuotes ? node.type === 'quoteSingle' : options.singleQuote) ? "'" : '"';
+          // Apart from \\ and \", escape sequences in double quotes have no single-quoted equivalent.
+          const raw = options.originalText.slice(node.position.start.offset, node.position.end.offset);
+          if (quote === "'" && node.type === 'quoteDouble' && raw.replace(/\\[\\"]/g, '').includes('\\')) {
+            return printed;
+          }
+
+          // Prettier wraps the scalar as group([quote, value, quote]) next to its comments, tag, and anchor.
+          return printed.map((part) => {
+            if (typeof part !== 'object' || Array.isArray(part) || part.type !== 'group') {
+              return part;
+            }
+            const { contents } = part;
+            if (!Array.isArray(contents) || contents.length !== 3 || contents[0] === quote) {
+              return part;
+            }
+
+            // Convert Prettier's escaping to the target quote while keeping its line wrapping.
+            const value = docUtils.mapDoc(contents[1], (chunk) => {
+              if (typeof chunk !== 'string') {
+                return chunk;
+              }
+              return quote === "'"
+                ? chunk.replace(/\\([\\"])|'/g, (_, escaped) => escaped ?? "''")
+                : chunk.replace(/\\/g, '\\\\').replace(/''/g, "'").replace(/"/g, '\\"');
+            });
+            return { ...part, contents: [quote, value, quote] };
+          });
+        },
+      },
+    },
+  };
+}
+
+const consistentQuotesPlugin = createQuotePlugin(false);
+const preserveQuotesPlugin = createQuotePlugin(true);
 
 export class YAMLFormatter {
   private formatterEnabled = true;
@@ -44,13 +113,15 @@ export class YAMLFormatter {
 
       // Resolve prettier config only for real file URIs.
       // Synthetic/test URIs should rely on explicit formatter options/defaults.
-      const resolvedConfig = document.uri.startsWith('file://')
-        ? await resolveConfig(document.uri.replace(/^file:\/\//, ''))
-        : null;
+      const resolvedConfig = document.uri.startsWith('file://') ? await resolveConfig(URI.parse(document.uri).fsPath) : null;
 
+      const quoteStyle = getQuoteStyle(options);
       const prettierOptions: Options = {
         parser: 'yaml',
-        plugins: [yamlPlugin, estreePlugin],
+        plugins: [
+          quoteStyle === 'avoidEscapes' ? yamlPlugin : quoteStyle === 'preserve' ? preserveQuotesPlugin : consistentQuotesPlugin,
+          estreePlugin,
+        ],
         ...(resolvedConfig || {}),
         // Prefer resolved Prettier config; use request options only as fallback.
         tabWidth:
@@ -83,6 +154,10 @@ export class YAMLFormatter {
         resolvedConfig,
         document.uri
       );
+
+      if (formattedWithEmbeddedJs === text) {
+        return [];
+      }
 
       return [TextEdit.replace(Range.create(Position.create(0, 0), document.positionAt(text.length)), formattedWithEmbeddedJs)];
     } catch (error) {
